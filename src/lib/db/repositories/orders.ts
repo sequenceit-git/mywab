@@ -146,13 +146,88 @@ export const ordersRepository = {
     return { success: true, message: `Status updated to ${status}`, order: hydrateOrder(order) };
   },
 
+  /**
+   * Atomically claim the right to post a NEW order card to the Telegram group.
+   * Succeeds only if the order has no telegram_message_id yet and no other
+   * process holds a fresh dispatch lock. Prevents duplicate group notifications
+   * when webhook, verify route, reconciler and queue race on the same order.
+   */
+  async claimTelegramDispatch(orderIdCodeOrId: string, lockMs = 60_000): Promise<boolean> {
+    const now = new Date();
+    const staleBefore = new Date(now.getTime() - lockMs).toISOString();
+
+    if (isDbConfigured()) {
+      try {
+        await connectToDatabase();
+        const res = await OrderModel.updateOne(
+          {
+            $and: [
+              { $or: [{ id: orderIdCodeOrId }, { order_id: orderIdCodeOrId }] },
+              { $or: [{ telegram_message_id: null }, { telegram_message_id: { $exists: false } }] },
+              {
+                $or: [
+                  { telegram_dispatch_lock: null },
+                  { telegram_dispatch_lock: { $exists: false } },
+                  { telegram_dispatch_lock: { $lt: staleBefore } }
+                ]
+              }
+            ]
+          },
+          { $set: { telegram_dispatch_lock: now.toISOString() } }
+        );
+        return res.modifiedCount === 1;
+      } catch (err) {
+        console.error('[MongoDB claimTelegramDispatch error]:', err);
+        return false;
+      }
+    }
+
+    for (const o of mockStore.orders.values()) {
+      if (o.id === orderIdCodeOrId || o.order_id.toLowerCase() === orderIdCodeOrId.toLowerCase()) {
+        const lock = (o as Order & { telegram_dispatch_lock?: string | null }).telegram_dispatch_lock;
+        if (o.telegram_message_id || (lock && lock >= staleBefore)) return false;
+        (o as Order & { telegram_dispatch_lock?: string | null }).telegram_dispatch_lock = now.toISOString();
+        return true;
+      }
+    }
+    return false;
+  },
+
+  /** Release a dispatch claim (used when the Telegram send failed so a retry can happen). */
+  async releaseTelegramDispatch(orderIdCodeOrId: string): Promise<void> {
+    if (isDbConfigured()) {
+      try {
+        await connectToDatabase();
+        await OrderModel.updateOne(
+          { $or: [{ id: orderIdCodeOrId }, { order_id: orderIdCodeOrId }] },
+          { $set: { telegram_dispatch_lock: null } }
+        );
+      } catch (err) {
+        console.error('[MongoDB releaseTelegramDispatch error]:', err);
+      }
+    }
+    for (const o of mockStore.orders.values()) {
+      if (o.id === orderIdCodeOrId || o.order_id.toLowerCase() === orderIdCodeOrId.toLowerCase()) {
+        (o as Order & { telegram_dispatch_lock?: string | null }).telegram_dispatch_lock = null;
+        break;
+      }
+    }
+  },
+
   async updateOrderTelegramMessageId(orderIdCodeOrId: string, messageId: number | null): Promise<void> {
     if (isDbConfigured()) {
       try {
         await connectToDatabase();
         await OrderModel.updateOne(
           { $or: [{ id: orderIdCodeOrId }, { order_id: orderIdCodeOrId }] },
-          { $set: { telegram_message_id: messageId, updated_at: new Date().toISOString() } }
+          {
+            $set: {
+              telegram_message_id: messageId,
+              updated_at: new Date().toISOString(),
+              // Clearing the message id means an intentional re-dispatch — drop any old lock too.
+              ...(messageId === null ? { telegram_dispatch_lock: null } : {})
+            }
+          }
         );
       } catch (err) {
         console.error('[MongoDB updateOrderTelegramMessageId error]:', err);

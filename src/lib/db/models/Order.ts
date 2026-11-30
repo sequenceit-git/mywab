@@ -45,6 +45,7 @@ export interface IOrderDocument extends Document {
   invoice_id?: string | null;
   payment_url?: string | null;
   telegram_message_id?: number | null;
+  telegram_dispatch_lock?: string | null;
   items: IOrderItem[];
   payments: IPayment[];
   current_worker?: IWorkerSubdoc | null;
@@ -108,6 +109,7 @@ const OrderSchema = new Schema<IOrderDocument>(
     invoice_id: { type: String, default: null, index: true },
     payment_url: { type: String, default: null },
     telegram_message_id: { type: Number, default: null, index: true },
+    telegram_dispatch_lock: { type: String, default: null },
     items: { type: [OrderItemSchema], default: [] },
     payments: { type: [PaymentSubdocSchema], default: [] },
     current_worker: { type: WorkerSubdocSchema, default: null },

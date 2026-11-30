@@ -94,9 +94,17 @@ export const telegramBot = {
         order.telegram_message_id = freshOrder.telegram_message_id;
         return { success: true, messageId: freshOrder.telegram_message_id };
       }
+
+      // 4. Atomic DB claim — works across processes/instances. Only one caller can win.
+      const claimed = await db.claimTelegramDispatch(order.order_id);
+      if (!claimed) {
+        console.log(`[Telegram Dispatch Guard] Order #${order.order_id} already dispatched or being dispatched by another process. Skipping duplicate.`);
+        return { success: true, messageId: freshOrder?.telegram_message_id || undefined };
+      }
     }
 
     if (orderKey) inFlightDispatches.add(orderKey);
+    let sent = false;
 
     const { cardHtml, replyMarkup } = generateOrderCard(order, undefined, queueCount);
 
@@ -107,6 +115,7 @@ export const telegramBot = {
       });
 
       if (sendRes.ok && sendRes.result?.message_id) {
+        sent = true;
         order.telegram_message_id = sendRes.result.message_id;
         await db.updateOrderTelegramMessageId(order.id, sendRes.result.message_id);
         return { success: true, messageId: sendRes.result.message_id };
@@ -117,6 +126,8 @@ export const telegramBot = {
       return { success: false, error: String(err) };
     } finally {
       if (orderKey) inFlightDispatches.delete(orderKey);
+      // Send failed — release the claim so the queue/self-heal can retry later.
+      if (!sent && !options?.force) await db.releaseTelegramDispatch(order.order_id);
     }
   },
 
