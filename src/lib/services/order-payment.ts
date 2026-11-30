@@ -7,6 +7,7 @@ import {
   type KokosActivationReceipt
 } from '../kokos/client';
 import { pinexClient } from '../pinex/client';
+import { stripPaymentInfo } from '../telegram/card-builder';
 import { Order } from '@/types';
 import { buildStreamingCredsNote, resolveStreamingPresetForOrder } from '../streaming-accounts';
 
@@ -204,7 +205,7 @@ export const orderPaymentService = {
     await db.initSettings(true);
 
     // A. PUBG Mobile UID -> Kokos Auto-Redemption
-    const rawOrderContext = `${order.customer_notes || ''} ${productName}`.toLowerCase();
+    const rawOrderContext = `${stripPaymentInfo(order.customer_notes || '')} ${productName}`.toLowerCase();
     const isNonUidPubgOrOther =
       rawOrderContext.includes('qr') ||
       rawOrderContext.includes('login') ||

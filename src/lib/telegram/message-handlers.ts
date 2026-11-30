@@ -8,7 +8,8 @@ import {
   generateOrderCard,
   formatDhakaTime,
   cancellationStore,
-  sanitizeReplyMarkup
+  sanitizeReplyMarkup,
+  isQrLoginOrder
 } from './card-builder';
 
 /**
@@ -219,7 +220,8 @@ export async function handleWorkerTextMessage(message: {
 
   // Command: /gateway or /zinipay
   if (text === '/gateway' || text === '/zinipay') {
-    const isAuto = await db.isZiniPayAutoPaymentEnabled();
+    await db.initSettings(true);
+    const isAuto = db.isZiniPayAutoPaymentEnabled();
     const maskedKey = env.zinipay.apiKey ? `${env.zinipay.apiKey.slice(0, 6)}...${env.zinipay.apiKey.slice(-4)}` : 'Not configured';
 
     const gatewayReply = 
@@ -621,9 +623,7 @@ export async function handleWorkerPhotoMessage(message: {
     });
     const workerQrOrder = activeOrders.find(o => {
       const isWorkerMatch = o.current_worker?.telegram_user_id === workerId;
-      const isQr = (o.customer_notes || '').toLowerCase().includes('pubg_login') ||
-                   (o.customer_notes || '').toLowerCase().includes('qr') ||
-                   o.items?.some(i => i.product_name.toLowerCase().includes('qr'));
+      const isQr = isQrLoginOrder(o);
       return isWorkerMatch && isQr;
     });
 

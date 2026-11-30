@@ -89,10 +89,22 @@ export function sanitizeReplyMarkup(markup?: any): any {
   return { ...markup, inline_keyboard: newKeyboard };
 }
 
+/**
+ * Remove payment-method text from order notes before keyword detection.
+ * Payment methods like "Bangla QR" contain "qr" and must not make a UID
+ * top-up look like a PUBG QR Login order.
+ */
+export function stripPaymentInfo(text: string): string {
+  return text
+    .replace(/\b(pay|payment(\s*method)?|method|gateway)\s*:\s*[^|\n]*/gi, ' ')
+    .replace(/bangla[\s_-]*qr/gi, ' ');
+}
+
 export function isQrLoginOrder(order: { customer_notes?: string; items?: Array<{ product_name?: string }> }): boolean {
   const firstItem = order.items?.[0];
-  const gameTitle = order.customer_notes?.match(/Game:\s*([^|\n]+)/i)?.[1]?.trim() || firstItem?.product_name || '';
-  const combined = `${gameTitle} ${firstItem?.product_name || ''} ${order.customer_notes || ''}`.toLowerCase();
+  const notes = stripPaymentInfo(order.customer_notes || '');
+  const gameTitle = notes.match(/Game:\s*([^|\n]+)/i)?.[1]?.trim() || firstItem?.product_name || '';
+  const combined = `${gameTitle} ${firstItem?.product_name || ''} ${notes}`.toLowerCase();
   if (combined.includes('pubg_kr') || combined.includes('korean') || combined.includes('kr uc') ||
       combined.includes('efootball') || combined.includes('efb') || combined.includes('konami')) return false;
   return combined.includes('qr') || combined.includes('pubg_login') || combined.includes('login uc');

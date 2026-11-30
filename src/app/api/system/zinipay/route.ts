@@ -7,6 +7,7 @@ export const dynamic = 'force-dynamic';
 
 export async function GET() {
   try {
+    await db.initSettings(true);
     const isConfigured = zinipayClient.isConfigured();
     const isAutoPaymentEnabled = db.isZiniPayAutoPaymentEnabled();
     const appUrl = env.app.url;
@@ -42,11 +43,17 @@ export async function POST(request: NextRequest) {
 
     if (action === 'TOGGLE_AUTO_PAYMENT') {
       const enabled = Boolean(body.enabled);
-      await db.setSetting(
+      const saved = await db.setSetting(
         'zinipay_auto_payment',
         enabled,
         'Automatic payment link creation and instant verification via ZiniPay API'
       );
+      if (!saved) {
+        return NextResponse.json(
+          { success: false, autoPaymentEnabled: !enabled, error: 'Failed to save setting to database' },
+          { status: 500 }
+        );
+      }
       return NextResponse.json({
         success: true,
         autoPaymentEnabled: enabled,

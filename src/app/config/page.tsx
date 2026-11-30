@@ -136,9 +136,12 @@ export default function ConfigPage() {
         setZinipayAutoPayment(data.autoPaymentEnabled);
         setZinipayToggleMsg(data.message);
         setTimeout(() => setZinipayToggleMsg(null), 3500);
+      } else {
+        setZinipayToggleMsg(`❌ ${data.error || 'Failed to save setting'}`);
       }
     } catch (e) {
       console.error('Failed to toggle ZiniPay auto payment:', e);
+      setZinipayToggleMsg('❌ Network error while saving setting');
     } finally {
       setZinipayToggling(false);
     }
