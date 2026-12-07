@@ -22,6 +22,7 @@ export interface GameCategory {
   requiresUid: boolean;
   inputPrompt: string; // What to ask the user for (UID, Email, QR confirmation)
   inputLabel: string;  // e.g. 'Player UID', 'Konami ID / Email', etc.
+  isActive?: boolean;  // Admin ON/OFF toggle for WhatsApp catalog visibility (defaults to true)
   packages: GamePackage[];
 }
 

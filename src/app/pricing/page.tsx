@@ -60,6 +60,9 @@ export default function PricingPage() {
   const [pinexAutoFulfill, setPinexAutoFulfill] = useState<boolean>(true);
   const [pinexToggling, setPinexToggling] = useState<boolean>(false);
 
+  // Category ON/OFF Toggle Status
+  const [togglingCategoryId, setTogglingCategoryId] = useState<string | null>(null);
+
   const fetchKokosStatus = async () => {
     try {
       const res = await fetch('/api/system/kokos', { cache: 'no-store' });
@@ -340,6 +343,34 @@ export default function PricingPage() {
     }
   };
 
+  // Toggle an entire category ON or OFF on WhatsApp (preserves individual package active flags)
+  const handleToggleCategoryActive = async (cat: CategoryInfo) => {
+    const nextIsActive = cat.isActive === false;
+    setTogglingCategoryId(cat.id);
+    try {
+      const res = await fetch('/api/pricing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'toggle_category',
+          categoryId: cat.id,
+          isActive: nextIsActive
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setCategories((prev) =>
+          prev.map((c) => (c.id === cat.id ? { ...c, isActive: nextIsActive } : c))
+        );
+        await fetchPricing();
+      }
+    } catch (err) {
+      console.error('Failed to toggle category status:', err);
+    } finally {
+      setTogglingCategoryId(null);
+    }
+  };
+
   // Toggle Kokos auto-fulfillment directly for one package from the list
   const handleToggleKokosForPackage = async (product: PricingProduct) => {
     setKokosPkgToggling(product.id);
@@ -514,7 +545,7 @@ export default function PricingPage() {
               )}
             </div>
             <span className="text-[11px] text-slate-500 hidden md:inline">
-              {categories.length} Game & Service Categories
+              {categories.filter((c) => c.isActive !== false).length}/{categories.length} Categories Live
             </span>
           </div>
 
@@ -565,6 +596,8 @@ export default function PricingPage() {
                   onBulkSetKokosForCategory={handleBulkSetKokosForCategory}
                   pinexAutoFulfill={pinexAutoFulfill}
                   pinexToggling={pinexToggling}
+                  isCategoryToggling={togglingCategoryId === cat.id}
+                  onToggleCategoryActive={() => handleToggleCategoryActive(cat)}
                   onToggleExpand={() => toggleCategory(cat.id)}
                   onTogglePinex={handleTogglePinex}
                   onAddPackage={handleOpenAdd}

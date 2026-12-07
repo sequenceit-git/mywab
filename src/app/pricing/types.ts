@@ -29,6 +29,7 @@ export interface CategoryInfo {
   requiresUid: boolean;
   inputPrompt: string;
   inputLabel: string;
+  isActive?: boolean;
   packages: any[];
 }
 

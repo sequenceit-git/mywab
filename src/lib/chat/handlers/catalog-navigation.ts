@@ -4,11 +4,50 @@ import { GameCategory, GamePackage, formatWhatsAppRow, formatWhatsAppButton } fr
 import { proceedToCreateOrderAndPayment } from './order-creation';
 
 async function getLiveCategory(gameOrId: GameCategory | string): Promise<GameCategory | undefined> {
-  // Always sync pricing cache from Mongo so admin disable/enable is reflected on WhatsApp
-  await db.ensureInitialized();
+  // Always sync pricing & category visibility cache from Mongo so admin disable/enable is reflected on WhatsApp
+  await Promise.all([db.ensureInitialized(), db.initSettings(true)]);
   const id = typeof gameOrId === 'string' ? gameOrId : gameOrId.id;
   const code = typeof gameOrId === 'string' ? gameOrId : gameOrId.code;
   return db.getCachedCategory(id) || db.getCachedCategory(code);
+}
+
+/**
+ * Notify customer when a category has been temporarily paused by admin
+ */
+export async function sendCategoryUnavailableNotice(
+  phone: string,
+  conversationId: string,
+  gameOrLabel?: GameCategory | string
+): Promise<void> {
+  const label =
+    typeof gameOrLabel === 'string'
+      ? gameOrLabel
+      : gameOrLabel?.fullName || gameOrLabel?.title || 'এই';
+
+  db.setSessionState(conversationId, {
+    step: 'SELECTING_GAME',
+    draftOrder: { items: [] }
+  });
+
+  const msg =
+`⚠️ *${label}* সার্ভিসটি এই মুহূর্তে সাময়িকভাবে বন্ধ আছে।
+
+অনুগ্রহ করে পরে আবার চেষ্টা করুন অথবা নিচের মেনু থেকে অন্য সার্ভিস বেছে নিন।`;
+
+  await whatsappService.sendInteractiveButtons(
+    phone,
+    msg,
+    [{ id: 'btn_main_menu', title: '🔙 মেইন মেনু' }],
+    'সার্ভিস সাময়িকভাবে বন্ধ',
+    'DS Dukan'
+  );
+
+  await db.addMessage({
+    conversationId,
+    sender: 'BOT',
+    content: msg,
+    metadata: { type: 'category_unavailable', category: label }
+  });
 }
 
 export async function sendWelcomeAndGameList(phone: string, conversationId: string, customerName?: string): Promise<void> {
@@ -27,8 +66,34 @@ export async function sendWelcomeAndGameList(phone: string, conversationId: stri
 
 💡 *কমান্ড টিপস:* যেকোনো সময় মেনু দেখতে */menu*, অর্ডার ট্র্যাক করতে */track* বা সহায়তার জন্য */help* লিখুন।`;
 
-  await db.ensureInitialized();
+  await Promise.all([db.ensureInitialized(), db.initSettings(true)]);
   const categories = db.getCachedCategories();
+
+  if (categories.length === 0) {
+    const maintenanceMsg =
+`👋 আসসালামু আলাইকুম${nameGreeting}! DS Dukan-এ আপনাকে স্বাগতম।
+
+⚠️ আমাদের সব টপ-আপ সার্ভিস এই মুহূর্তে সাময়িকভাবে বন্ধ আছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন অথবা সহায়তার জন্য সাপোর্টে যোগাযোগ করুন।`;
+
+    await whatsappService.sendInteractiveButtons(
+      phone,
+      maintenanceMsg,
+      [
+        { id: 'btn_track_order', title: '📦 অর্ডার ট্র্যাক' },
+        { id: 'btn_human_support', title: '📞 সাপোর্ট' }
+      ],
+      welcomeHeader,
+      'DS Dukan'
+    );
+
+    await db.addMessage({
+      conversationId,
+      sender: 'BOT',
+      content: maintenanceMsg,
+      metadata: { type: 'all_categories_paused' }
+    });
+    return;
+  }
 
   const sections = [
     {
@@ -62,8 +127,22 @@ export async function sendWelcomeAndGameList(phone: string, conversationId: stri
  * Resend only the game list
  */
 export async function sendGameList(phone: string, conversationId: string): Promise<void> {
-  await db.ensureInitialized();
+  await Promise.all([db.ensureInitialized(), db.initSettings(true)]);
   const categories = db.getCachedCategories();
+
+  if (categories.length === 0) {
+    await whatsappService.sendInteractiveButtons(
+      phone,
+      '⚠️ আমাদের সব টপ-আপ সার্ভিস এই মুহূর্তে সাময়িকভাবে বন্ধ আছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।',
+      [
+        { id: 'btn_track_order', title: '📦 অর্ডার ট্র্যাক' },
+        { id: 'btn_human_support', title: '📞 সাপোর্ট' }
+      ],
+      '🎮 গেম তালিকা',
+      'DS Dukan'
+    );
+    return;
+  }
 
   const sections = [
     {
@@ -92,6 +171,11 @@ export async function sendGameList(phone: string, conversationId: string): Promi
 export async function handleGameSelection(phone: string, conversationId: string, game: GameCategory): Promise<void> {
   const liveGame = (await getLiveCategory(game)) || game;
 
+  if (!db.isCategoryEnabled(liveGame.id)) {
+    await sendCategoryUnavailableNotice(phone, conversationId, liveGame);
+    return;
+  }
+
   db.setSessionState(conversationId, {
     step: 'SELECTING_PACKAGE',
     draftOrder: {
@@ -108,9 +192,15 @@ export async function handleGameSelection(phone: string, conversationId: string,
  * Send the price list and package selection buttons / list for a specific game
  */
 export async function sendPackageList(phone: string, conversationId: string, game: GameCategory): Promise<void> {
-  // Force refresh so a just-disabled package cannot linger on a stale seed cache
-  await db.ensureInitialized(true);
+  // Force refresh so a just-disabled category or package cannot linger on a stale cache
+  await Promise.all([db.ensureInitialized(true), db.initSettings(true)]);
   const liveGame = db.getCachedCategory(game.id) || db.getCachedCategory(game.code) || game;
+
+  if (!db.isCategoryEnabled(liveGame.id)) {
+    await sendCategoryUnavailableNotice(phone, conversationId, liveGame);
+    return;
+  }
+
   const packagesToShow = (liveGame.packages || []).filter(p => p.isActive !== false);
 
   // Build price list text
@@ -189,8 +279,14 @@ export async function handlePackageSelection(
   game: GameCategory,
   pkg: GamePackage
 ): Promise<void> {
-  await db.ensureInitialized(true);
+  await Promise.all([db.ensureInitialized(true), db.initSettings(true)]);
   const liveGame = db.getCachedCategory(game.id) || db.getCachedCategory(game.code) || game;
+
+  if (!db.isCategoryEnabled(liveGame.id)) {
+    await sendCategoryUnavailableNotice(phone, conversationId, liveGame);
+    return;
+  }
+
   const product = await db.getProductById(pkg.id);
   const livePkg =
     (liveGame.packages || []).find(p => p.id === pkg.id) ||

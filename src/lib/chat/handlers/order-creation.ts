@@ -5,7 +5,7 @@ import { kokosClient } from '../../kokos/client';
 import { env } from '../../config/env';
 import { extractCleanUid, getAccountFieldInfo, isRefusalOrCancellation, isGreetingOrMenu } from '../input-parser';
 import { ConversationSessionState } from '@/types';
-import { sendWelcomeAndGameList } from './catalog-navigation';
+import { sendWelcomeAndGameList, sendCategoryUnavailableNotice } from './catalog-navigation';
 import { handleCancellation } from './info-handlers';
 
 /** Games whose UIDs should be validated via Kokos /character before proceeding to payment */
@@ -184,6 +184,17 @@ export async function proceedToCreateOrderAndPayment(
   const amount = session.draftOrder.totalAmount || item?.unitPrice || 0;
   const gameLabel = session.draftOrder.selectedGameLabel || 'গেম টপ-আপ';
   const pkgName = item?.skuOrName || 'প্যাকেজ';
+
+  // Final mid-checkout guard: block invoice creation if admin paused this category
+  await db.initSettings(true);
+  const pkgRecord = item?.packageId ? await db.getProductById(item.packageId) : null;
+  const categoryKey = pkgRecord?.categoryId || session.draftOrder.selectedGame || '';
+  if (categoryKey && !db.isCategoryEnabled(categoryKey)) {
+    const pausedCat = db.getCachedCategory(categoryKey);
+    await sendCategoryUnavailableNotice(phone, conversationId, pausedCat || gameLabel);
+    return;
+  }
+
   const accountInfo = getAccountFieldInfo(cleanUid, gameLabel);
   const effectiveUserId = userId || (await db.getOrCreateUser(phone)).id;
 

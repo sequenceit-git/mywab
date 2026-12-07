@@ -1,5 +1,6 @@
 import { connectToDatabase, isDbConfigured } from '../client';
 import { SettingModel } from '../models/Setting';
+import { GAME_CATEGORIES } from '../../chat/game-catalog';
 
 type SettingsCacheState = {
   settingsCache: Map<string, any>;
@@ -22,7 +23,8 @@ const settingsState: SettingsCacheState =
       ['kokos_pubg_auto_fulfill', false],
       ['kokos_fallback_to_telegram', true],
       ['pinex_ff_auto_fulfill', true],
-      ['zinipay_auto_payment', true]
+      ['zinipay_auto_payment', true],
+      ['disabled_categories', []]
     ]),
     isInitialized: false,
     lastSyncedAt: 0
@@ -92,6 +94,70 @@ export const settingsRepository = {
    */
   isZiniPayAutoPaymentEnabled(): boolean {
     return Boolean(this.getCachedSetting('zinipay_auto_payment', true));
+  },
+
+  /**
+   * Helper: Resolve either a category ID ('game_pubg_login') or code ('pubg_login') to its canonical ID
+   */
+  resolveCategoryId(categoryIdOrCode: string): string {
+    const clean = String(categoryIdOrCode || '').trim();
+    if (!clean) return '';
+    const match = GAME_CATEGORIES.find(c => c.id === clean || c.code === clean);
+    return match ? match.id : clean;
+  },
+
+  /**
+   * Helper: List of currently disabled (paused) category IDs
+   */
+  getDisabledCategoryIds(): string[] {
+    const raw = this.getCachedSetting<unknown>('disabled_categories', []);
+    if (!Array.isArray(raw)) return [];
+    const unique = new Set<string>();
+    for (const item of raw) {
+      const id = this.resolveCategoryId(String(item || ''));
+      if (id) unique.add(id);
+    }
+    return Array.from(unique);
+  },
+
+  /**
+   * Helper: Check whether a category is enabled (ON) on WhatsApp (defaults to true)
+   */
+  isCategoryEnabled(categoryIdOrCode: string): boolean {
+    const canonicalId = this.resolveCategoryId(categoryIdOrCode);
+    if (!canonicalId) return true;
+    return !this.getDisabledCategoryIds().includes(canonicalId);
+  },
+
+  /**
+   * Toggle a category ON or OFF without mutating individual package active flags
+   */
+  async setCategoryEnabled(
+    categoryIdOrCode: string,
+    enabled: boolean
+  ): Promise<{ success: boolean; categoryId: string; isActive: boolean; disabledCategories: string[] }> {
+    await this.initSettings(true);
+    const canonicalId = this.resolveCategoryId(categoryIdOrCode);
+    const disabledSet = new Set(this.getDisabledCategoryIds());
+
+    if (enabled) {
+      disabledSet.delete(canonicalId);
+    } else if (canonicalId) {
+      disabledSet.add(canonicalId);
+    }
+
+    const nextList = Array.from(disabledSet);
+    const ok = await this.setSetting(
+      'disabled_categories',
+      nextList,
+      'Categories temporarily paused/disabled on WhatsApp'
+    );
+    return {
+      success: ok,
+      categoryId: canonicalId,
+      isActive: enabled,
+      disabledCategories: nextList
+    };
   },
 
   /**

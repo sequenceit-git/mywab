@@ -9,7 +9,8 @@ import {
   Package,
   Edit3,
   Trash2,
-  GripVertical
+  GripVertical,
+  Power
 } from 'lucide-react';
 import { CategoryIcon } from '@/components/BrandIcons';
 import { CategoryInfo, PricingProduct } from '../types';
@@ -31,6 +32,8 @@ interface CategoryAccordionProps {
   onBulkSetKokosForCategory: (categoryId: string, enable: boolean) => void;
   pinexAutoFulfill: boolean;
   pinexToggling: boolean;
+  isCategoryToggling: boolean;
+  onToggleCategoryActive: () => void;
   onToggleExpand: () => void;
   onTogglePinex: () => void;
   onAddPackage: (catId: string) => void;
@@ -58,6 +61,8 @@ export const CategoryAccordion: React.FC<CategoryAccordionProps> = ({
   onBulkSetKokosForCategory,
   pinexAutoFulfill,
   pinexToggling,
+  isCategoryToggling,
+  onToggleCategoryActive,
   onToggleExpand,
   onTogglePinex,
   onAddPackage,
@@ -120,11 +125,16 @@ export const CategoryAccordion: React.FC<CategoryAccordionProps> = ({
     dragIdRef.current = null;
     setDraggingId(null);
   };
+  const isCategoryActive = cat.isActive !== false;
+
   return (
     <div
-      className={`rounded-2xl border transition overflow-hidden shadow-md ${isExpanded
-          ? 'bg-dark-900/95 border-slate-700/90 ring-1 ring-brand-500/20 shadow-brand-500/5'
-          : 'bg-dark-900/80 border-slate-800/80 hover:border-slate-700/90'
+      className={`rounded-2xl border transition overflow-hidden shadow-md ${
+        !isCategoryActive
+          ? 'bg-dark-900/60 border-rose-500/35 hover:border-rose-500/50'
+          : isExpanded
+            ? 'bg-dark-900/95 border-slate-700/90 ring-1 ring-brand-500/20 shadow-brand-500/5'
+            : 'bg-dark-900/80 border-slate-800/80 hover:border-slate-700/90'
         }`}
     >
       {/* Category Header Row (Click to Expand/Collapse) */}
@@ -133,15 +143,20 @@ export const CategoryAccordion: React.FC<CategoryAccordionProps> = ({
         className="p-3 sm:p-3.5 cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 select-none hover:bg-slate-800/30 transition group"
       >
         {/* Left: Icon, Category Name, Meta */}
-        <div className="flex items-center gap-3">
+        <div className={`flex items-center gap-3 ${!isCategoryActive ? 'opacity-75' : ''}`}>
           <div className="p-1.5 rounded-xl bg-slate-900/90 border border-slate-700/60 shadow-sm shrink-0 flex items-center justify-center group-hover:scale-105 transition">
             <CategoryIcon categoryId={cat.id} className="w-6 h-6 sm:w-7 sm:h-7 shrink-0 drop-shadow" />
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-              <h3 className="text-xs sm:text-sm font-bold text-white group-hover:text-brand-300 transition">
+              <h3 className={`text-xs sm:text-sm font-bold transition ${isCategoryActive ? 'text-white group-hover:text-brand-300' : 'text-slate-400 line-through decoration-rose-500/60'}`}>
                 {cat.title || cat.fullName}
               </h3>
+              {!isCategoryActive && (
+                <span className="text-[9px] sm:text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-400 border border-rose-500/30">
+                  Paused on WhatsApp
+                </span>
+              )}
               <span className="text-[9px] sm:text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
                 {catProducts.length}
                 {searchQuery && catProducts.length !== totalCatProducts ? ` of ${totalCatProducts}` : ''} packages
@@ -151,13 +166,38 @@ export const CategoryAccordion: React.FC<CategoryAccordionProps> = ({
               </span>
             </div>
             <p className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5">
-              {cat.requiresUid ? 'Instant Player UID recharge' : 'Account login / credentials required'}
+              {!isCategoryActive
+                ? 'Hidden from WhatsApp menu & new orders blocked until turned back ON'
+                : cat.requiresUid
+                  ? 'Instant Player UID recharge'
+                  : 'Account login / credentials required'}
             </p>
           </div>
         </div>
 
-        {/* Right Controls: Pinex Toggle, Add Package, Chevron */}
-        <div className="flex items-center gap-2 self-end sm:self-center" onClick={(e) => e.stopPropagation()}>
+        {/* Right Controls: Category ON/OFF, Pinex Toggle, Add Package, Chevron */}
+        <div className="flex flex-wrap items-center gap-2 self-end sm:self-center" onClick={(e) => e.stopPropagation()}>
+          {/* Category ON/OFF Toggle */}
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleCategoryActive();
+            }}
+            disabled={isCategoryToggling}
+            title={
+              isCategoryActive
+                ? 'Category is LIVE on WhatsApp. Click to turn OFF (pause)'
+                : 'Category is OFF (paused on WhatsApp). Click to turn ON'
+            }
+            className={`text-[10px] font-bold px-2.5 py-1.5 rounded-xl inline-flex items-center gap-1.5 transition disabled:opacity-50 ${
+              isCategoryActive
+                ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25'
+                : 'bg-rose-500/15 text-rose-400 border border-rose-500/30 hover:bg-rose-500/25'
+            }`}
+          >
+            <Power className="w-3.5 h-3.5" />
+            <span>{isCategoryToggling ? '...' : isCategoryActive ? 'ON' : 'OFF'}</span>
+          </button>
           {/* Free Fire Pinex Toggle */}
           {cat.id === 'game_ff' && (
             <button

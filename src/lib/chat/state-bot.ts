@@ -50,7 +50,7 @@ export * from './handlers/info-handlers';
 function findTappedPackage(triggerId: string): { game: GameCategory; pkg: GamePackage } | undefined {
   if (!triggerId || isExactCategoryId(triggerId)) return undefined;
   const raw = triggerId.toLowerCase();
-  for (const game of db.getCachedCategories()) {
+  for (const game of db.getCachedCategories(true)) {
     const pkg = (game.packages || []).find(
       p => p.isActive !== false && p.id.toLowerCase() === raw
     );

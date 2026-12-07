@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { toPublicPricingProduct } from '@/lib/db/repositories/pricing';
 import { applyPresetAccountUpdate } from '@/lib/streaming-accounts';
+import { GAME_CATEGORIES } from '@/lib/chat/game-catalog';
 
 export const dynamic = 'force-dynamic';
 
@@ -10,6 +11,7 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const includeInactive = searchParams.get('all') === 'true';
 
+    await db.initSettings(true);
     const [products, categories] = await Promise.all([
       db.getAllProducts(includeInactive),
       db.getCategories(includeInactive)
@@ -50,6 +52,27 @@ export async function POST(req: NextRequest) {
     if (body.action === 'reset') {
       await db.resetToDefaults();
       return NextResponse.json({ success: true, message: 'All package prices reset to factory defaults' });
+    }
+
+    if (body.action === 'toggle_category') {
+      const categoryId = String(body.categoryId || '').trim();
+      const matchedCat = GAME_CATEGORIES.find(c => c.id === categoryId || c.code === categoryId);
+      if (!matchedCat) {
+        return NextResponse.json({ success: false, error: 'Invalid categoryId' }, { status: 400 });
+      }
+      if (typeof body.isActive !== 'boolean') {
+        return NextResponse.json({ success: false, error: 'isActive boolean is required' }, { status: 400 });
+      }
+      const res = await db.setCategoryEnabled(matchedCat.id, body.isActive);
+      return NextResponse.json({
+        success: res.success,
+        categoryId: res.categoryId,
+        isActive: res.isActive,
+        disabledCategories: res.disabledCategories,
+        message: res.isActive
+          ? `${matchedCat.title} is now ON (visible on WhatsApp)`
+          : `${matchedCat.title} is now OFF (paused on WhatsApp)`
+      });
     }
 
     if (body.action === 'reorder') {

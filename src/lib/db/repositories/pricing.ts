@@ -1,4 +1,5 @@
 import { GAME_CATEGORIES, RETIRED_PACKAGE_IDS, GameCategory } from '../../chat/game-catalog';
+import { settingsRepository } from './settings';
 import { connectToDatabase, isDbConfigured } from '../client';
 import { PackageModel } from '../models/Package';
 import { SettingModel } from '../models/Setting';
@@ -318,15 +319,19 @@ export const pricingRepository = {
   },
 
   /**
-   * Get all categories with dynamic packages list
+   * Get all categories with dynamic packages list and live category ON/OFF status
    */
   async getCategories(includeInactive = false): Promise<GameCategory[]> {
-    await this.ensureInitialized();
+    await Promise.all([
+      this.ensureInitialized(),
+      settingsRepository.initSettings()
+    ]);
     const products = await this.getAllProducts(includeInactive);
-    return GAME_CATEGORIES.map(cat => {
+    const mapped = GAME_CATEGORIES.map(cat => {
       const catPackages = sortPackages(products.filter(p => p.categoryId === cat.id));
       return {
         ...cat,
+        isActive: settingsRepository.isCategoryEnabled(cat.id),
         packages: catPackages.map(p => ({
           id: p.id,
           name: p.name,
@@ -338,19 +343,22 @@ export const pricingRepository = {
         }))
       };
     });
+    return includeInactive ? mapped : mapped.filter(c => c.isActive !== false);
   },
 
   /**
-   * Synchronously get current cached categories and active packages
+   * Synchronously get current cached categories and active packages.
+   * When includeInactive is false (default), paused categories are excluded.
    */
-  getCachedCategories(): GameCategory[] {
+  getCachedCategories(includeInactive = false): GameCategory[] {
     const list = Array.from(memoryPackages.values()).filter(
       p => !deletedPackageIds.has(p.id) && p.isActive !== false && !RETIRED_PACKAGE_IDS.has(p.id)
     );
-    return GAME_CATEGORIES.map(cat => {
+    const mapped = GAME_CATEGORIES.map(cat => {
       const catPackages = sortPackages(list.filter(p => p.categoryId === cat.id));
       return {
         ...cat,
+        isActive: settingsRepository.isCategoryEnabled(cat.id),
         packages: catPackages.map(p => ({
           id: p.id,
           name: p.name,
@@ -362,13 +370,14 @@ export const pricingRepository = {
         }))
       };
     });
+    return includeInactive ? mapped : mapped.filter(c => c.isActive !== false);
   },
 
   /**
-   * Synchronously get a cached category by ID or code
+   * Synchronously get a cached category by ID or code (includes paused categories so callers can check isActive)
    */
   getCachedCategory(categoryId: string): GameCategory | undefined {
-    const categories = this.getCachedCategories();
+    const categories = this.getCachedCategories(true);
     return categories.find(c => c.id === categoryId || (c as any).code === categoryId);
   },
 
