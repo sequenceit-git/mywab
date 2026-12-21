@@ -89,22 +89,46 @@ export function sanitizeReplyMarkup(markup?: any): any {
   return { ...markup, inline_keyboard: newKeyboard };
 }
 
+/** Canonical category id of the PUBG QR/Login UC service. */
+export const QR_LOGIN_CATEGORY_ID = 'game_pubg_login';
+
 /**
- * Remove payment-method text from order notes before keyword detection.
- * Payment methods like "Bangla QR" contain "qr" and must not make a UID
- * top-up look like a PUBG QR Login order.
+ * The game category snapshotted on the order item at creation time
+ * (e.g. 'game_pubg_uid', 'game_pubg_login'). Empty for legacy orders.
+ */
+export function getOrderCategoryId(order: { items?: Array<{ category_id?: string | null }> }): string {
+  return order.items?.find(i => i.category_id)?.category_id || '';
+}
+
+/**
+ * Remove payment/gateway text from order notes before keyword detection.
+ * Gateway method names ("Bangla QR", "NPSB QR", "QR") and transaction ids
+ * ("QR8A7F…") contain "qr" and must never make an order look like QR Login.
  */
 export function stripPaymentInfo(text: string): string {
   return text
-    .replace(/\b(pay|payment(\s*method)?|method|gateway)\s*:\s*[^|\n]*/gi, ' ')
+    .replace(/payment\s+verified\s+via[^(|\n]*\([^)]*\)?/gi, ' ')
+    .replace(/\b(pay|payment(\s*method)?|method|gateway|mode|trx|txn|proof|invoice|zinipay)\s*:\s*[^|\n)]*/gi, ' ')
     .replace(/bangla[\s_-]*qr/gi, ' ');
 }
 
-export function isQrLoginOrder(order: { customer_notes?: string; items?: Array<{ product_name?: string }> }): boolean {
+/**
+ * Is this a PUBG QR/Login UC order?
+ * Decided by the order's stored category. Legacy orders without one fall back
+ * to the game title + product name only — never the full notes, which carry
+ * payment and gateway text.
+ */
+export function isQrLoginOrder(order: {
+  customer_notes?: string;
+  items?: Array<{ product_name?: string; category_id?: string | null }>;
+}): boolean {
+  const categoryId = getOrderCategoryId(order);
+  if (categoryId) return categoryId === QR_LOGIN_CATEGORY_ID;
+
   const firstItem = order.items?.[0];
   const notes = stripPaymentInfo(order.customer_notes || '');
-  const gameTitle = notes.match(/Game:\s*([^|\n]+)/i)?.[1]?.trim() || firstItem?.product_name || '';
-  const combined = `${gameTitle} ${firstItem?.product_name || ''} ${notes}`.toLowerCase();
+  const gameTitle = notes.match(/Game:\s*([^|\n]+)/i)?.[1]?.trim() || '';
+  const combined = `${gameTitle} ${firstItem?.product_name || ''}`.toLowerCase();
   if (combined.includes('pubg_kr') || combined.includes('korean') || combined.includes('kr uc') ||
       combined.includes('efootball') || combined.includes('efb') || combined.includes('konami')) return false;
   return combined.includes('qr') || combined.includes('pubg_login') || combined.includes('login uc');

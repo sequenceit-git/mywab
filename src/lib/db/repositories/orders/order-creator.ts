@@ -52,6 +52,7 @@ export async function createOrder(params: {
   items: Array<{
     product_id?: string;
     product_name: string;
+    category_id?: string | null;
     unit_price: number;
     quantity: number;
   }>;
@@ -102,11 +103,18 @@ export async function createOrder(params: {
     const byName = byId || allProducts.find(p => p.name.toLowerCase() === productName.toLowerCase());
     return byName && Number.isFinite(byName.basePrice) ? byName.basePrice : null;
   };
+  // Snapshot the package's category so order-type detection (QR Login, Kokos UID…)
+  // never has to guess from free text such as payment-method names.
+  const findCategoryId = (productId: string | undefined): string | null => {
+    const byId = productId ? allProducts.find(p => p.id.toLowerCase() === productId.toLowerCase()) : undefined;
+    return byId?.categoryId || null;
+  };
 
   const embeddedItems = params.items.map(item => ({
     id: crypto.randomUUID(),
     product_id: item.product_id || null,
     product_name: item.product_name,
+    category_id: item.category_id || findCategoryId(item.product_id),
     unit_price: item.unit_price,
     quantity: item.quantity,
     subtotal: item.unit_price * item.quantity,

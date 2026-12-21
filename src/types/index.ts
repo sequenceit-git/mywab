@@ -73,6 +73,8 @@ export interface OrderItem {
   order_id?: string;
   product_id?: string;
   product_name: string;
+  /** Canonical game category id (e.g. 'game_pubg_login') snapshotted at order creation. */
+  category_id?: string | null;
   unit_price: number;
   quantity: number;
   subtotal: number;

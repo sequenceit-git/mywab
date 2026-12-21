@@ -7,7 +7,7 @@ import {
   type KokosActivationReceipt
 } from '../kokos/client';
 import { pinexClient } from '../pinex/client';
-import { stripPaymentInfo } from '../telegram/card-builder';
+import { stripPaymentInfo, getOrderCategoryId } from '../telegram/card-builder';
 import { Order } from '@/types';
 import { buildStreamingCredsNote, resolveStreamingPresetForOrder } from '../streaming-accounts';
 
@@ -205,6 +205,8 @@ export const orderPaymentService = {
     await db.initSettings(true);
 
     // A. PUBG Mobile UID -> Kokos Auto-Redemption
+    // Category snapshotted at order creation is authoritative; text is only a legacy fallback.
+    const storedCategoryId = getOrderCategoryId(order);
     const rawOrderContext = `${stripPaymentInfo(order.customer_notes || '')} ${productName}`.toLowerCase();
     const isNonUidPubgOrOther =
       rawOrderContext.includes('qr') ||
@@ -224,7 +226,7 @@ export const orderPaymentService = {
       ? await db.getProductById(firstItem.product_id, true)
       : null;
 
-    if (!orderedPackage && !isNonUidPubgOrOther) {
+    if (!orderedPackage && !storedCategoryId && !isNonUidPubgOrOther) {
       const pubgUidPackages = await db.getProductsByCategory('game_pubg_uid', true, true);
       const parenPkgName = productName.match(/\(([^)]+)\)\s*$/)?.[1]?.trim().toLowerCase();
       if (parenPkgName) {
@@ -235,6 +237,8 @@ export const orderPaymentService = {
 
     const isPubgUid = orderedPackage
       ? orderedPackage.categoryId === 'game_pubg_uid'
+      : storedCategoryId
+      ? storedCategoryId === 'game_pubg_uid'
       : (rawOrderContext.includes('pubg') || rawOrderContext.includes('uc')) && !isNonUidPubgOrOther;
 
     const kokosOverride = orderedPackage?.kokosAutoFulfill;

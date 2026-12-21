@@ -4,6 +4,8 @@ export interface IOrderItem {
   id?: string;
   product_id?: string | null;
   product_name: string;
+  /** Canonical game category id (e.g. 'game_pubg_login') snapshotted at order creation. */
+  category_id?: string | null;
   unit_price: number;
   quantity: number;
   subtotal: number;
@@ -59,6 +61,7 @@ const OrderItemSchema = new Schema<IOrderItem>(
     id: { type: String },
     product_id: { type: String, default: null },
     product_name: { type: String, required: true },
+    category_id: { type: String, default: null },
     unit_price: { type: Number, required: true },
     quantity: { type: Number, required: true, default: 1 },
     subtotal: { type: Number, required: true },

@@ -213,6 +213,7 @@ export async function proceedToCreateOrderAndPayment(
         {
           product_id: item?.packageId,
           product_name: `${gameLabel} (${pkgName})`,
+          category_id: categoryKey ? db.resolveCategoryId(categoryKey) : null,
           unit_price: amount,
           quantity: 1
         }
