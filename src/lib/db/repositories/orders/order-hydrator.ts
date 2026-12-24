@@ -71,6 +71,7 @@ export function hydrateOrder(data: any): Order {
     payment_method: paymentMethod || 'bKash/Nagad/Rocket',
     invoice_id: invoiceId || undefined,
     payment_url: paymentUrl || undefined,
+    spark_receipt: data.spark_receipt || null,
     current_worker: assignedWorker
   };
 }

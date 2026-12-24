@@ -54,6 +54,7 @@ export interface IOrderDocument extends Document {
   created_at: string;
   updated_at: string;
   delivered_at?: string | null;
+  spark_receipt?: any;
 }
 
 const OrderItemSchema = new Schema<IOrderItem>(
@@ -119,6 +120,7 @@ const OrderSchema = new Schema<IOrderDocument>(
     created_at: { type: String, default: () => new Date().toISOString() },
     updated_at: { type: String, default: () => new Date().toISOString() },
     delivered_at: { type: String, default: null },
+    spark_receipt: { type: Schema.Types.Mixed, default: null },
   },
   {
     timestamps: false,

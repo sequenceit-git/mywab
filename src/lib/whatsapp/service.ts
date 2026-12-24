@@ -474,7 +474,8 @@ ${reason ? `\n📌 *কারণ / Reason:* ${reason}` : ''}
   async sendImage(
     toPhone: string,
     imageSource: string | ArrayBuffer | Buffer,
-    caption?: string
+    caption?: string,
+    options?: { mimeType?: string; filename?: string }
   ): Promise<SendMessageResult> {
     const cleanPhone = toPhone.replace(/\D/g, '');
 
@@ -489,7 +490,9 @@ ${reason ? `\n📌 *কারণ / Reason:* ${reason}` : ''}
 
       // 1. If imageSource is a buffer / ArrayBuffer
       if (typeof imageSource !== 'string') {
-        const uploadRes = await this.uploadMedia(imageSource, 'image/jpeg', 'image.jpg');
+        const mimeType = options?.mimeType || 'image/jpeg';
+        const filename = options?.filename || (mimeType === 'image/png' ? 'image.png' : 'image.jpg');
+        const uploadRes = await this.uploadMedia(imageSource, mimeType, filename);
         if (uploadRes.success && uploadRes.mediaId) {
           mediaId = uploadRes.mediaId;
         }

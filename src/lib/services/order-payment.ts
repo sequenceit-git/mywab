@@ -5,6 +5,7 @@ import {
   sparkClient,
   decomposeSparkPicks
 } from '../spark/client';
+import { sparkInvoiceService } from './spark-invoice';
 import { pinexClient } from '../pinex/client';
 import { stripPaymentInfo, getOrderCategoryId } from '../telegram/card-builder';
 import { Order } from '@/types';
@@ -332,7 +333,15 @@ export const orderPaymentService = {
               isAdminOverride: true,
               notes: `Spark Auto-Fulfilled | Spark Job: ${sparkResult.jobId || 'N/A'} | Midas Order: ${orderRef} | Player: ${playerName} | Took: ${sparkResult.tookMs}ms | ZiniPay Trx: ${trxId}`
             });
-            const deliveredOrder = deliveredRes.order || (await db.getOrderByCode(order.order_id)) || order;
+
+            // Persist structured Spark receipt snapshot so invoice image can be sent & resent anytime
+            const sparkReceipt = sparkInvoiceService.buildSparkOrderReceipt(
+              denomination || sparkResult.redeemedUc,
+              playerUid,
+              sparkResult
+            );
+            const savedOrder = await db.saveOrderSparkReceipt(order.order_id, sparkReceipt);
+            const deliveredOrder = savedOrder || deliveredRes.order || (await db.getOrderByCode(order.order_id)) || order;
 
             const deliveryMsg =
 `🎉 *PUBG Mobile UC টপ-আপ সফলভাবে সম্পন্ন হয়েছে!*
@@ -361,6 +370,14 @@ export const orderPaymentService = {
               playerUid,
               denomination
             });
+
+            // Automatically send Midasbuy ORDER DETAILS invoice image(s) on WhatsApp (non-blocking for order status)
+            try {
+              const invSendRes = await sparkInvoiceService.sendSparkInvoicesToCustomer(deliveredOrder);
+              console.log(`[Spark Auto-Fulfill Invoice] Order #${order.order_id}: sent ${invSendRes.sentCount}/${invSendRes.totalRows} (${invSendRes.sources.join(', ')})`);
+            } catch (invErr) {
+              console.error(`[Spark Auto-Fulfill Invoice Error] Order #${order.order_id}:`, invErr);
+            }
 
             return {
               success: true,

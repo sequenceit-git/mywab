@@ -82,6 +82,32 @@ export interface OrderItem {
   base_price?: number | null;
 }
 
+export interface SparkReceiptRowData {
+  result_index: number;
+  order_number: string;
+  order_time_display: string;
+  order_time_unix?: number;
+  payment: string;
+  status: string;
+  product: string;
+  rewards: string;
+  vip_points: number;
+  price: string;
+  player_id: string;
+  charac_name: string;
+  cdkey_name?: string;
+}
+
+export interface SparkOrderReceipt {
+  job_id: string;
+  total_uc: number;
+  player_id: string;
+  player_name: string;
+  rows: SparkReceiptRowData[];
+  invoice_sent_at?: string | null;
+  resend_count?: number;
+}
+
 export interface Order {
   id: string;
   order_id: string; // e.g. WAP-20260929-1
@@ -108,6 +134,8 @@ export interface Order {
   updated_at?: string;
   /** Set when the order first moves to DELIVERED; used for profit date bucketing. */
   delivered_at?: string | null;
+  /** Spark Midasbuy receipt snapshot for WhatsApp invoice image generation & admin resend. */
+  spark_receipt?: SparkOrderReceipt | null;
   
   // Joined relational data
   customer?: UserProfile;

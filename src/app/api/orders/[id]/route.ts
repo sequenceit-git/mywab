@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { whatsappService } from '@/lib/whatsapp/service';
 import { telegramBot } from '@/lib/telegram/bot';
+import { sparkInvoiceService } from '@/lib/services/spark-invoice';
 
 export async function GET(
   request: NextRequest,
@@ -27,6 +28,36 @@ export async function PATCH(
     const { id } = await params;
     const body = await request.json();
     const { status, action, telegramUserId, workerName } = body;
+
+    // Handle resending Spark Midasbuy ORDER DETAILS invoice image(s) to customer's WhatsApp
+    if (action === 'resend_spark_invoice') {
+      const order = await db.getOrderByCode(id);
+      if (!order) {
+        return NextResponse.json({ success: false, error: 'Order not found' }, { status: 404 });
+      }
+      if (!sparkInvoiceService.orderHasSparkInvoice(order)) {
+        return NextResponse.json(
+          { success: false, error: 'This order does not have a Spark auto-fulfill invoice.' },
+          { status: 400 }
+        );
+      }
+
+      const sendRes = await sparkInvoiceService.sendSparkInvoicesToCustomer(order, { isResend: true });
+      const updatedOrder = (await db.getOrderByCode(order.order_id)) || order;
+      return NextResponse.json(
+        {
+          success: sendRes.success,
+          sentCount: sendRes.sentCount,
+          totalRows: sendRes.totalRows,
+          sources: sendRes.sources,
+          order: updatedOrder,
+          message: sendRes.success
+            ? `Sent ${sendRes.sentCount} invoice image${sendRes.sentCount > 1 ? 's' : ''} to customer on WhatsApp!`
+            : sendRes.error || 'Failed to resend invoice'
+        },
+        { status: sendRes.success ? 200 : 502 }
+      );
+    }
 
     // Handle manual re-dispatch to Telegram Worker Group
     if (action === 'redispatch') {

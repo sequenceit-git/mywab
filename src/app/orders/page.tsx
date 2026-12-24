@@ -15,7 +15,8 @@ import {
   ShieldAlert,
   Ban,
   X,
-  CreditCard
+  CreditCard,
+  FileImage
 } from 'lucide-react';
 import { Order, OrderStatus } from '@/types';
 import { getAccountFieldInfo } from '@/lib/chat/input-parser';
@@ -55,6 +56,24 @@ export default function OrdersPage() {
   const [isCancelling, setIsCancelling] = useState(false);
   const [redispatchingId, setRedispatchingId] = useState<string | null>(null);
   const [redispatchSuccess, setRedispatchSuccess] = useState<string | null>(null);
+
+  // Spark Invoice Resend & Preview State
+  const [resendingInvoiceId, setResendingInvoiceId] = useState<string | null>(null);
+  const [invoiceFeedback, setInvoiceFeedback] = useState<{
+    orderId: string;
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [previewInvoice, setPreviewInvoice] = useState<{ order: Order; index: number } | null>(null);
+
+  const hasSparkInvoice = (order: Order | null | undefined): boolean => {
+    if (!order) return false;
+    if (order.spark_receipt && Array.isArray(order.spark_receipt.rows) && order.spark_receipt.rows.length > 0) {
+      return true;
+    }
+    const notes = order.customer_notes || '';
+    return /Spark Job:\s*(?!N\/A\b)[a-zA-Z0-9_-]+/i.test(notes);
+  };
 
   // Ref to track user's active selected order ID across periodic polling intervals
   const selectedOrderIdRef = React.useRef<string | null>(null);
@@ -174,6 +193,49 @@ export default function OrdersPage() {
       alert('Network error while dispatching to Telegram');
     } finally {
       setRedispatchingId(null);
+    }
+  };
+
+  const handleResendSparkInvoice = async (orderIdCode: string) => {
+    setResendingInvoiceId(orderIdCode);
+    setInvoiceFeedback(null);
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(orderIdCode)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'ngrok-skip-browser-warning': 'true'
+        },
+        body: JSON.stringify({ action: 'resend_spark_invoice' })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setInvoiceFeedback({
+          orderId: orderIdCode,
+          type: 'success',
+          text: data.message || 'Invoice resent to customer on WhatsApp!'
+        });
+        if (data.order) {
+          setSelectedOrder((prev) =>
+            prev && (prev.order_id === orderIdCode || prev.id === data.order.id) ? data.order : prev
+          );
+        }
+        fetchOrders();
+      } else {
+        setInvoiceFeedback({
+          orderId: orderIdCode,
+          type: 'error',
+          text: data.message || data.error || 'Failed to resend invoice'
+        });
+      }
+    } catch {
+      setInvoiceFeedback({
+        orderId: orderIdCode,
+        type: 'error',
+        text: 'Network error while resending invoice'
+      });
+    } finally {
+      setResendingInvoiceId(null);
     }
   };
 
@@ -355,16 +417,69 @@ export default function OrdersPage() {
         <div className="pt-2 border-t border-slate-800 space-y-2">
           <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">Admin Actions</h4>
 
-          {/* 1. DELIVERED: Order complete, no further actions */}
+          {/* 1. DELIVERED: Order complete + Spark Invoice Resend/Preview if Spark-fulfilled */}
           {selectedOrder.status === 'DELIVERED' && (
-            <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-center space-y-1">
-              <div className="font-bold text-emerald-400 flex items-center justify-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Order Delivered & Completed</span>
+            <div className="space-y-2.5">
+              <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-center space-y-1">
+                <div className="font-bold text-emerald-400 flex items-center justify-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Order Delivered &amp; Completed</span>
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  This order has been fulfilled. No further actions required.
+                </div>
               </div>
-              <div className="text-[11px] text-slate-400">
-                This order has been fulfilled. No further actions required.
-              </div>
+
+              {hasSparkInvoice(selectedOrder) && (
+                <div className="p-3 rounded-xl bg-slate-950/70 border border-indigo-500/25 space-y-2">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-bold text-indigo-300 flex items-center gap-1.5">
+                      <FileImage className="w-3.5 h-3.5" />
+                      <span>Midasbuy Invoice ({selectedOrder.spark_receipt?.rows?.length || 1} card{(selectedOrder.spark_receipt?.rows?.length || 1) > 1 ? 's' : ''})</span>
+                    </span>
+                    {selectedOrder.spark_receipt?.invoice_sent_at && (
+                      <span className="text-[10px] text-slate-400">
+                        {selectedOrder.spark_receipt.resend_count
+                          ? `Resent ${selectedOrder.spark_receipt.resend_count}x`
+                          : 'Auto-sent'}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewInvoice({ order: selectedOrder, index: 0 })}
+                      className="py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition"
+                    >
+                      <FileImage className="w-3.5 h-3.5 text-indigo-400" />
+                      <span>Preview</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleResendSparkInvoice(selectedOrder.order_id)}
+                      disabled={resendingInvoiceId === selectedOrder.order_id}
+                      className="py-2 px-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-300 text-xs font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>{resendingInvoiceId === selectedOrder.order_id ? 'Sending...' : 'Resend Invoice'}</span>
+                    </button>
+                  </div>
+
+                  {invoiceFeedback && invoiceFeedback.orderId === selectedOrder.order_id && (
+                    <div
+                      className={`p-2 rounded-lg text-[11px] font-medium text-center ${
+                        invoiceFeedback.type === 'success'
+                          ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                          : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                      }`}
+                    >
+                      {invoiceFeedback.type === 'success' ? '✅ ' : '❌ '}
+                      {invoiceFeedback.text}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -812,6 +927,93 @@ export default function OrdersPage() {
                       </button>
                     </div>
                   </form>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+        {/* Modal: Preview Midasbuy ORDER DETAILS Invoice */}
+        {previewInvoice && (() => {
+          const rows = previewInvoice.order.spark_receipt?.rows || [];
+          const totalCards = Math.max(1, rows.length);
+          const activeIdx = Math.min(previewInvoice.index, totalCards - 1);
+          const previewUrl = `/api/orders/${encodeURIComponent(previewInvoice.order.order_id)}/invoice?index=${activeIdx}`;
+
+          return (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+              onClick={() => setPreviewInvoice(null)}
+            >
+              <div
+                className="w-full max-w-md rounded-2xl bg-dark-900 border border-slate-700/80 shadow-2xl overflow-hidden"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
+                  <div className="flex items-center gap-2">
+                    <FileImage className="w-4 h-4 text-indigo-400" />
+                    <h3 className="text-xs font-bold text-white">
+                      Invoice Preview — #{previewInvoice.order.order_id}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewInvoice(null)}
+                    className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {totalCards > 1 && (
+                  <div className="px-4 py-2 bg-slate-950/40 border-b border-slate-800 flex items-center gap-1.5 overflow-x-auto">
+                    {rows.map((r, idx) => (
+                      <button
+                        key={`${r.order_number}-${idx}`}
+                        type="button"
+                        onClick={() => setPreviewInvoice({ order: previewInvoice.order, index: idx })}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition whitespace-nowrap ${
+                          idx === activeIdx
+                            ? 'bg-indigo-500 text-white'
+                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        Receipt {idx + 1}/{totalCards} ({r.price} UC)
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="p-4 flex justify-center bg-slate-950/80">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    key={previewUrl}
+                    src={previewUrl}
+                    alt={`Order Details Invoice ${activeIdx + 1}`}
+                    className="max-h-[65vh] w-auto rounded-xl border border-slate-800 shadow-lg"
+                  />
+                </div>
+
+                <div className="px-4 py-3 border-t border-slate-800 flex items-center justify-between gap-2 bg-slate-950/60">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewInvoice(null)}
+                    className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 transition"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleResendSparkInvoice(previewInvoice.order.order_id)}
+                    disabled={resendingInvoiceId === previewInvoice.order.order_id}
+                    className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>
+                      {resendingInvoiceId === previewInvoice.order.order_id
+                        ? 'Sending to WhatsApp...'
+                        : 'Resend to WhatsApp'}
+                    </span>
+                  </button>
                 </div>
               </div>
             </div>

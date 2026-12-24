@@ -785,6 +785,93 @@ export class SparkClient {
       error: failureSummary || 'All vouchers in Spark job failed'
     };
   }
+
+  /**
+   * Fetch a single Spark job document immediately (0 quota cost, used for receipt backfill)
+   */
+  async getJob(jobId: string): Promise<{ success: boolean; job?: SparkJobDocument; error?: string }> {
+    if (!this.isConfigured()) {
+      return { success: false, error: 'SPARK_API_KEY is not configured' };
+    }
+    const cleanId = String(jobId || '').trim();
+    if (!cleanId) {
+      return { success: false, error: 'jobId is required' };
+    }
+
+    try {
+      const response = await fetch(`${this.baseUrl}/v1/jobs/${encodeURIComponent(cleanId)}`, {
+        method: 'GET',
+        headers: this.authHeaders(),
+        signal: AbortSignal.timeout(15000)
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data) {
+        const detail = extractApiDetailError(data);
+        return { success: false, error: detail.message || `Spark /v1/jobs/${cleanId} failed (${response.status})` };
+      }
+      return { success: true, job: data as SparkJobDocument };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error fetching Spark job' };
+    }
+  }
+
+  /**
+   * Fetch Spark's rendered Midasbuy ORDER DETAILS screenshot (raw WebP bytes).
+   * Endpoint: POST /api/v1/order/screenshot (0 daily quota; 15/min rate limit per API key)
+   */
+  async getOrderScreenshot(
+    jobId: string,
+    resultIndex = 0,
+    webpQuality = 90
+  ): Promise<{ success: boolean; webpBuffer?: Buffer; errorCode?: string; error?: string }> {
+    if (!this.isConfigured()) {
+      return { success: false, errorCode: 'NOT_CONFIGURED', error: 'SPARK_API_KEY is not configured' };
+    }
+    const cleanId = String(jobId || '').trim();
+    if (!cleanId) {
+      return { success: false, errorCode: 'INVALID_JOB_ID', error: 'jobId is required' };
+    }
+
+    try {
+      const response = await fetch(`${this.baseUrl}/api/v1/order/screenshot`, {
+        method: 'POST',
+        headers: {
+          'X-API-Key': this.apiKey,
+          'Content-Type': 'application/json',
+          Accept: 'image/webp'
+        },
+        body: JSON.stringify({
+          job_id: cleanId,
+          result_index: Math.max(0, Math.floor(resultIndex)),
+          webp_quality: Math.min(100, Math.max(1, Math.floor(webpQuality)))
+        }),
+        signal: AbortSignal.timeout(20000)
+      });
+
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      if (response.ok && contentType.includes('image/webp')) {
+        const arrBuf = await response.arrayBuffer();
+        if (arrBuf.byteLength > 0) {
+          return { success: true, webpBuffer: Buffer.from(arrBuf) };
+        }
+        return { success: false, errorCode: 'EMPTY_IMAGE', error: 'Spark returned an empty screenshot buffer' };
+      }
+
+      const data = await response.json().catch(() => null);
+      const detail = extractApiDetailError(data);
+      return {
+        success: false,
+        errorCode: detail.code || `HTTP_${response.status}`,
+        error: detail.message || `Spark screenshot failed (${response.status})`
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        errorCode: 'NETWORK_ERROR',
+        error: err?.message || 'Network error fetching Spark screenshot'
+      };
+    }
+  }
 }
 
 export const sparkClient = new SparkClient();

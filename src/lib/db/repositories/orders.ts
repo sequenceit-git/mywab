@@ -1,4 +1,4 @@
-import { Order, OrderStatus } from '@/types';
+import { Order, OrderStatus, SparkOrderReceipt } from '@/types';
 import { connectToDatabase, isDbConfigured } from '../client';
 import { OrderModel } from '../models/Order';
 import { mockStore } from '../mock-store';
@@ -240,5 +240,59 @@ export const ordersRepository = {
         break;
       }
     }
+  },
+
+  /**
+   * Persist Spark Midasbuy receipt snapshot on an order (used for WhatsApp invoice image & admin resend)
+   */
+  async saveOrderSparkReceipt(
+    orderIdCodeOrId: string,
+    receipt: SparkOrderReceipt
+  ): Promise<Order | null> {
+    const now = new Date().toISOString();
+
+    if (isDbConfigured()) {
+      try {
+        await connectToDatabase();
+        await OrderModel.updateOne(
+          { $or: [{ order_id: orderIdCodeOrId }, { id: orderIdCodeOrId }] },
+          { $set: { spark_receipt: receipt, updated_at: now } }
+        );
+      } catch (err) {
+        console.error('[MongoDB saveOrderSparkReceipt error]:', err);
+      }
+    }
+
+    for (const o of mockStore.orders.values()) {
+      if (o.order_id.toUpperCase() === orderIdCodeOrId.toUpperCase() || o.id === orderIdCodeOrId) {
+        o.spark_receipt = receipt;
+        o.updated_at = now;
+        break;
+      }
+    }
+
+    return await getOrderByCode(orderIdCodeOrId);
+  },
+
+  /**
+   * Record timestamp (and optional resend counter increment) when Spark invoice image(s) are sent on WhatsApp
+   */
+  async recordSparkInvoiceSent(
+    orderIdCodeOrId: string,
+    options?: { isResend?: boolean }
+  ): Promise<Order | null> {
+    const existing = await getOrderByCode(orderIdCodeOrId);
+    if (!existing?.spark_receipt) return existing;
+
+    const now = new Date().toISOString();
+    const updatedReceipt: SparkOrderReceipt = {
+      ...existing.spark_receipt,
+      invoice_sent_at: now,
+      resend_count: options?.isResend
+        ? (existing.spark_receipt.resend_count || 0) + 1
+        : (existing.spark_receipt.resend_count || 0)
+    };
+
+    return await this.saveOrderSparkReceipt(existing.order_id, updatedReceipt);
   }
 };
