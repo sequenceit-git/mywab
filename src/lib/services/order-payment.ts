@@ -2,10 +2,9 @@ import { db } from '../db';
 import { whatsappService, logBotMessageToConversation } from '../whatsapp/service';
 import { telegramBot, telegramQueue } from '../telegram/bot';
 import {
-  kokosClient,
-  decomposeKokosDenominations,
-  type KokosActivationReceipt
-} from '../kokos/client';
+  sparkClient,
+  decomposeSparkPicks
+} from '../spark/client';
 import { pinexClient } from '../pinex/client';
 import { stripPaymentInfo, getOrderCategoryId } from '../telegram/card-builder';
 import { Order } from '@/types';
@@ -25,7 +24,7 @@ export interface PaymentProcessResult {
   alreadyProcessed?: boolean;
   order?: Order;
   message?: string;
-  deliveryType?: 'KOKOS_AUTO' | 'PINEX_AUTO' | 'STREAMING_AUTO' | 'TELEGRAM_WORKER';
+  deliveryType?: 'SPARK_AUTO' | 'PINEX_AUTO' | 'STREAMING_AUTO' | 'TELEGRAM_WORKER';
 }
 
 declare global {
@@ -38,7 +37,8 @@ const activePaymentLocks: Set<string> =
   globalThis.__wapActivePaymentLocks ||
   (globalThis.__wapActivePaymentLocks = new Set<string>());
 
-export const FULFILLMENT_STALE_GRACE_MS = 90 * 1000;
+// Spark combo & risk-clear jobs can run 1–3 min, so give a 4-minute grace window
+export const FULFILLMENT_STALE_GRACE_MS = 240 * 1000;
 
 export function isPaymentFulfillmentInFlight(orderIdCode?: string | null): boolean {
   const key = (orderIdCode || '').trim().toUpperCase();
@@ -204,7 +204,7 @@ export const orderPaymentService = {
     // Refresh runtime settings so admin toggle changes reflect across all Next.js chunks
     await db.initSettings(true);
 
-    // A. PUBG Mobile UID -> Kokos Auto-Redemption
+    // A. PUBG Mobile UID -> Spark Auto-Redemption (supports single & combo orders in one job)
     // Category snapshotted at order creation is authoritative; text is only a legacy fallback.
     const storedCategoryId = getOrderCategoryId(order);
     const rawOrderContext = `${stripPaymentInfo(order.customer_notes || '')} ${productName}`.toLowerCase();
@@ -220,7 +220,7 @@ export const orderPaymentService = {
       rawOrderContext.includes('free fire') ||
       rawOrderContext.includes('diamond');
 
-    // Per-package override takes priority over the global Kokos toggle.
+    // Per-package override takes priority over the global PUBG auto-fulfill toggle.
     // undefined override = inherit the global setting; true/false = force this package.
     let orderedPackage = firstItem?.product_id
       ? await db.getProductById(firstItem.product_id, true)
@@ -241,103 +241,96 @@ export const orderPaymentService = {
       ? storedCategoryId === 'game_pubg_uid'
       : (rawOrderContext.includes('pubg') || rawOrderContext.includes('uc')) && !isNonUidPubgOrOther;
 
-    const kokosOverride = orderedPackage?.kokosAutoFulfill;
-    const globalKokosSetting = db.isKokosAutoFulfillEnabled();
-    const isKokosEnabledForPackage =
-      kokosOverride !== undefined ? kokosOverride : globalKokosSetting;
-    const isKokosConfigured = kokosClient.isConfigured();
-    const isKokosEnabled = isKokosEnabledForPackage && isKokosConfigured;
+    const autoOverride = orderedPackage?.kokosAutoFulfill;
+    const globalAutoSetting = db.isKokosAutoFulfillEnabled();
+    const isSparkEnabledForPackage =
+      autoOverride !== undefined ? autoOverride : globalAutoSetting;
+    const isSparkConfigured = sparkClient.isConfigured();
+    const isSparkEnabled = isSparkEnabledForPackage && isSparkConfigured;
 
-    console.log(`[Kokos Debug] Order #${order.order_id} | isPubgUid=${isPubgUid} | product_id=${firstItem?.product_id || 'MISSING'} | product_name=${productName} | playerUid=${playerUid} | packageFound=${!!orderedPackage} | kokosOverride=${kokosOverride} | globalSetting=${globalKokosSetting} | isKokosEnabledForPkg=${isKokosEnabledForPackage} | isConfigured=${isKokosConfigured} | FINAL isKokosEnabled=${isKokosEnabled}`);
+    console.log(`[Spark Debug] Order #${order.order_id} | isPubgUid=${isPubgUid} | product_id=${firstItem?.product_id || 'MISSING'} | product_name=${productName} | playerUid=${playerUid} | packageFound=${!!orderedPackage} | override=${autoOverride} | globalSetting=${globalAutoSetting} | isEnabledForPkg=${isSparkEnabledForPackage} | isConfigured=${isSparkConfigured} | FINAL isSparkEnabled=${isSparkEnabled}`);
 
-    if (isPubgUid && isKokosEnabled) {
+    if (isPubgUid && isSparkEnabled) {
       const amountUcMatch = orderedPackage?.amount?.match(/(\d+)\s*uc/i)?.[1];
       const amountNumMatch = orderedPackage?.amount?.match(/\d+/)?.[0];
       const ucNumMatch = (firstItem?.product_name || productName).match(/(\d+)\s*uc/i)?.[1];
       const fallbackNumMatch = (firstItem?.product_name || productName).match(/\d+/)?.[0];
       const denominationStr = amountUcMatch || amountNumMatch || ucNumMatch || fallbackNumMatch;
       const denomination = denominationStr ? parseInt(denominationStr, 10) : null;
-      const vouchers = denomination ? decomposeKokosDenominations(denomination) : null;
+      const decomposed = denomination ? decomposeSparkPicks(denomination) : null;
 
-      console.log(`[Kokos Debug] denomination=${denomination} | vouchers=${JSON.stringify(vouchers)} | playerUid=${playerUid} | willAttemptRedeem=${!!(vouchers && vouchers.length > 0 && playerUid && playerUid !== 'N/A')}`);
+      console.log(`[Spark Debug] denomination=${denomination} | picks=${JSON.stringify(decomposed?.picks || null)} | playerUid=${playerUid} | willAttemptRedeem=${!!(decomposed && playerUid && playerUid !== 'N/A')}`);
 
-      if (vouchers && vouchers.length > 0 && playerUid && playerUid !== 'N/A') {
-        // Pre-redemption guard: Check fresh DB state to ensure Kokos was not already fulfilled
+      if (decomposed && playerUid && playerUid !== 'N/A') {
+        // Pre-redemption guard: Check fresh DB state to ensure UC was not already fulfilled
         const currentOrderFresh = await db.getOrderByCode(order.order_id);
-        const alreadyKokosRedeemed =
+        const freshNotes = currentOrderFresh?.customer_notes || '';
+        const alreadyAutoRedeemed =
           currentOrderFresh?.status === 'DELIVERED' ||
-          (currentOrderFresh?.customer_notes || '').includes('Kokos Receipt') ||
-          (currentOrderFresh?.customer_notes || '').includes('Kokos Auto-Fulfilled') ||
-          (currentOrderFresh?.customer_notes || '').includes('Partial Kokos Auto-Fulfilled');
+          freshNotes.includes('Spark Auto-Fulfilled') ||
+          freshNotes.includes('Partial Spark Auto-Fulfilled') ||
+          freshNotes.includes('Spark Job') ||
+          freshNotes.includes('Kokos Receipt') ||
+          freshNotes.includes('Kokos Auto-Fulfilled') ||
+          freshNotes.includes('Partial Kokos Auto-Fulfilled');
 
-        if (alreadyKokosRedeemed) {
-          console.log(`[Kokos Auto-Fulfill] Order #${order.order_id} already has a Kokos redemption. Skipping duplicate redeem.`);
+        if (alreadyAutoRedeemed) {
+          console.log(`[Spark Auto-Fulfill] Order #${order.order_id} already has a PUBG auto-redemption. Skipping duplicate redeem.`);
           return {
             success: true,
             alreadyProcessed: true,
             order: currentOrderFresh || order,
-            deliveryType: 'KOKOS_AUTO',
-            message: 'PUBG UC already redeemed via Kokos.'
+            deliveryType: 'SPARK_AUTO',
+            message: 'PUBG UC already redeemed via Spark.'
           };
         }
 
-        // For composite UC packages (e.g. 120, 180, 385, 720, 1045), verify full voucher stock first
-        let hasStockForComposite = true;
-        if (vouchers.length > 1) {
-          const neededCounts = new Map<number, number>();
-          for (const v of vouchers) {
-            neededCounts.set(v, (neededCounts.get(v) || 0) + 1);
-          }
+        // Pre-check stock & daily quota in parallel before queueing any job (0 quota cost)
+        const [stockRes, quotaRes] = await Promise.all([
+          sparkClient.getStockSummary(),
+          sparkClient.getQuota()
+        ]);
 
-          const invRes = await kokosClient.getInventory();
-          if (!invRes.success || !invRes.inventory) {
-            hasStockForComposite = false;
-            console.warn(`[Kokos Auto-Fulfill] Inventory pre-check failed for composite ${denomination} UC (${invRes.error || 'no inventory'}), falling back to Telegram staff queue.`);
-          } else {
-            for (const [denom, need] of neededCounts.entries()) {
-              const available = Number(invRes.inventory[String(denom)] ?? 0);
-              if (!Number.isFinite(available) || available < need) {
-                hasStockForComposite = false;
-                console.warn(`[Kokos Auto-Fulfill] Insufficient Kokos stock for composite ${denomination} UC (need ${need}x ${denom} UC, have ${available}). Falling back to Telegram staff queue.`);
-                break;
-              }
+        let canSubmitSpark = true;
+
+        if (!stockRes.success || !stockRes.inventory) {
+          canSubmitSpark = false;
+          console.warn(`[Spark Auto-Fulfill] Stock pre-check failed for ${denomination} UC (${stockRes.error || 'no inventory'}). Falling back to Telegram staff queue.`);
+        } else {
+          for (const [denom, need] of Object.entries(decomposed.picks)) {
+            const available = Number(stockRes.inventory[denom] ?? 0);
+            if (!Number.isFinite(available) || available < need) {
+              canSubmitSpark = false;
+              console.warn(`[Spark Auto-Fulfill] Insufficient Spark stock for ${denomination} UC (need ${need}x ${denom} UC, have ${available}). Falling back to Telegram staff queue.`);
+              break;
             }
           }
         }
 
-        if (hasStockForComposite) {
-          console.log(`[Kokos Auto-Fulfill] Redeeming ${denomination} UC (${vouchers.join(' + ')}) for Player ${playerUid}...`);
-
-          const receipts: KokosActivationReceipt[] = [];
-          let lastKokosError: unknown = null;
-
-          for (const vDenom of vouchers) {
-            const kokosResult = await kokosClient.redeemCode({
-              playerId: playerUid,
-              denomination: vDenom,
-              gameId: 'pubg_mobile',
-              requireReceipt: true
-            });
-
-            console.log(`[Kokos Debug] redeemCode(${vDenom}) result: success=${kokosResult.success} | receipt=${kokosResult.receipt?.id || 'NONE'} | error=${JSON.stringify(kokosResult.error || null)}`);
-
-            if (kokosResult.success && kokosResult.receipt) {
-              receipts.push(kokosResult.receipt);
-            } else {
-              lastKokosError = kokosResult.error || { message: 'Unknown Kokos error' };
-              break;
-            }
+        if (canSubmitSpark && quotaRes.success && typeof quotaRes.totalLeftApprox === 'number') {
+          if (quotaRes.totalLeftApprox < decomposed.totalCodes) {
+            canSubmitSpark = false;
+            console.warn(`[Spark Auto-Fulfill] Insufficient Spark daily quota for ${denomination} UC (need ${decomposed.totalCodes} req, have ${quotaRes.totalLeftApprox}). Falling back to Telegram staff queue.`);
           }
+        }
 
-          if (receipts.length === vouchers.length) {
-            const totalTookMs = receipts.reduce((sum, r) => sum + (Number(r.took) || 0), 0);
-            const receiptIds = receipts.map(r => `#${r.id}`).join(', ');
-            const playerName = receipts[0]?.name || playerUid;
-            console.log(`[Kokos Auto-Fulfill Success] Receipt(s) ${receiptIds} delivered in ${totalTookMs}ms`);
+        if (canSubmitSpark) {
+          console.log(`[Spark Auto-Fulfill] Submitting single Spark job for ${denomination} UC (${JSON.stringify(decomposed.picks)}) -> Player ${playerUid}...`);
+
+          const sparkResult = await sparkClient.redeemFromStock(playerUid, decomposed.picks);
+
+          console.log(`[Spark Debug] redeemFromStock result: status=${sparkResult.status} | jobId=${sparkResult.jobId || 'NONE'} | redeemedUc=${sparkResult.redeemedUc}/${sparkResult.totalRequestedUc} | orders=${JSON.stringify(sparkResult.orderNumbers)} | error=${sparkResult.error || 'NONE'}`);
+
+          if (sparkResult.status === 'FULL_SUCCESS') {
+            const orderRef = sparkResult.orderNumbers.length > 0
+              ? sparkResult.orderNumbers.join(', ')
+              : (sparkResult.jobId || 'SPARK');
+            const playerName = sparkResult.playerName || playerUid;
+            console.log(`[Spark Auto-Fulfill Success] Job ${sparkResult.jobId} (${orderRef}) delivered in ${sparkResult.tookMs}ms`);
 
             const deliveredRes = await db.updateOrderStatus(order.order_id, 'DELIVERED', {
               isAdminOverride: true,
-              notes: `Kokos Auto-Fulfilled | Receipt ${receiptIds} | Player: ${playerName} | Took: ${totalTookMs}ms | ZiniPay Trx: ${trxId}`
+              notes: `Spark Auto-Fulfilled | Spark Job: ${sparkResult.jobId || 'N/A'} | Midas Order: ${orderRef} | Player: ${playerName} | Took: ${sparkResult.tookMs}ms | ZiniPay Trx: ${trxId}`
             });
             const deliveredOrder = deliveredRes.order || (await db.getOrderByCode(order.order_id)) || order;
 
@@ -345,11 +338,11 @@ export const orderPaymentService = {
 `🎉 *PUBG Mobile UC টপ-আপ সফলভাবে সম্পন্ন হয়েছে!*
 
 🎮 *সার্ভিস:* PUBG Mobile (UID Top-Up)
-👤 *Player Name:* \`${receipts[0]?.name || 'In-Game Player'}\`
+👤 *Player Name:* \`${sparkResult.playerName || 'In-Game Player'}\`
 🆔 *Player ID:* \`${playerUid}\`
 💎 *পরিমাণ:* *${denomination} UC*
-🧾 *Kokos Receipt ID:* \`${receiptIds}\`
-⏱️ *ডেলিভারি সময়:* ${((totalTookMs || 0) / 1000).toFixed(1)} সেকেন্ড
+🧾 *Midasbuy Order:* \`${orderRef}\`
+⏱️ *ডেলিভারি সময়:* ${((sparkResult.tookMs || 0) / 1000).toFixed(1)} সেকেন্ড
 💰 *অর্ডার আইডি:* \`#${order.order_id}\`
 
 আপনার অ্যাকাউন্টে UC যোগ হয়ে গেছে। ধন্যবাদ সাথে থাকার জন্য! ❤️`;
@@ -361,10 +354,10 @@ export const orderPaymentService = {
 
             await whatsappService.sendInteractiveButtons(phone, deliveryMsg, buttons, 'টপ-আপ ডেলিভারি সম্পন্ন');
             await logBotMessageToConversation(phone, deliveryMsg, {
-              type: 'KOKOS_DELIVERED',
+              type: 'SPARK_DELIVERED',
               orderId: order.order_id,
-              receiptId: receipts[0]?.id,
-              receiptIds: receipts.map(r => r.id),
+              sparkJobId: sparkResult.jobId,
+              midasOrders: sparkResult.orderNumbers,
               playerUid,
               denomination
             });
@@ -372,29 +365,29 @@ export const orderPaymentService = {
             return {
               success: true,
               order: deliveredOrder,
-              deliveryType: 'KOKOS_AUTO',
-              message: 'PUBG UC auto-delivered via Kokos.'
+              deliveryType: 'SPARK_AUTO',
+              message: 'PUBG UC auto-delivered via Spark.'
             };
-          } else if (receipts.length > 0) {
-            const redeemedUc = vouchers.slice(0, receipts.length).reduce((sum, v) => sum + v, 0);
-            const remainingUc = (denomination || 0) - redeemedUc;
-            const partialReceiptIds = receipts.map(r => `#${r.id}`).join(', ');
-            console.error(`[Kokos Auto-Fulfill Partial Failure] Redeemed ${redeemedUc}/${denomination} UC (${partialReceiptIds}), remaining ${remainingUc} UC failed (${JSON.stringify(lastKokosError)}). Escalating to Telegram staff.`);
+          } else if (sparkResult.status === 'PARTIAL_SUCCESS') {
+            const redeemedUc = sparkResult.redeemedUc;
+            const remainingUc = Math.max(0, (denomination || sparkResult.totalRequestedUc) - redeemedUc);
+            const partialOrders = sparkResult.orderNumbers.join(', ') || sparkResult.jobId || 'N/A';
+            console.error(`[Spark Auto-Fulfill Partial Failure] Job ${sparkResult.jobId}: Redeemed ${redeemedUc}/${denomination} UC (${partialOrders}), remaining ${remainingUc} UC failed (${sparkResult.error}). Escalating to Telegram staff.`);
 
             await db.updateOrderStatus(order.order_id, 'PENDING_CLAIM', {
               isAdminOverride: true,
-              notes: `Partial Kokos Auto-Fulfilled: ${redeemedUc}/${denomination} UC (Receipts: ${partialReceiptIds}) | Remaining ${remainingUc} UC needs manual top-up`
+              notes: `Partial Spark Auto-Fulfilled: ${redeemedUc}/${denomination} UC (Spark Job: ${sparkResult.jobId || 'N/A'} | Midas Orders: ${partialOrders}) | Remaining ${remainingUc} UC needs manual top-up | Error: ${sparkResult.error || 'partial failure'}`
             });
             order = (await db.getOrderByCode(order.order_id)) || order;
           } else {
-            console.warn('[Kokos Auto-Fulfill Warning]: Kokos failed, falling back to Telegram staff queue:', JSON.stringify(lastKokosError));
+            console.warn(`[Spark Auto-Fulfill Warning]: Spark failed (Job ${sparkResult.jobId || 'N/A'}), falling back to Telegram staff queue: ${sparkResult.error}`);
           }
         }
       }
-    } else if (isPubgUid && !isKokosEnabled) {
-      console.log(`[Kokos Debug] SKIPPED auto-fulfill for PUBG order #${order.order_id}: Kokos not enabled (override=${kokosOverride}, global=${globalKokosSetting}, configured=${isKokosConfigured})`);
+    } else if (isPubgUid && !isSparkEnabled) {
+      console.log(`[Spark Debug] SKIPPED auto-fulfill for PUBG order #${order.order_id}: Spark not enabled (override=${autoOverride}, global=${globalAutoSetting}, configured=${isSparkConfigured})`);
     } else if (!isPubgUid) {
-      console.log(`[Kokos Debug] SKIPPED: Order #${order.order_id} not detected as PUBG UID (productName="${productName}", notes="${(order.customer_notes || '').substring(0, 80)}...")`);
+      console.log(`[Spark Debug] SKIPPED: Order #${order.order_id} not detected as PUBG UID (productName="${productName}", notes="${(order.customer_notes || '').substring(0, 80)}...")`);
     }
 
     // B. Free Fire UID -> Pinex Auto-Redemption

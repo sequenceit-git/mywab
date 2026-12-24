@@ -1,15 +1,15 @@
 import { db } from '../../db';
 import { whatsappService } from '../../whatsapp/service';
 import { zinipayClient } from '../../zinipay/client';
-import { kokosClient } from '../../kokos/client';
+import { sparkClient } from '../../spark/client';
 import { env } from '../../config/env';
 import { extractCleanUid, getAccountFieldInfo, isRefusalOrCancellation, isGreetingOrMenu } from '../input-parser';
 import { ConversationSessionState } from '@/types';
 import { sendWelcomeAndGameList, sendCategoryUnavailableNotice } from './catalog-navigation';
 import { handleCancellation } from './info-handlers';
 
-/** Games whose UIDs should be validated via Kokos /character before proceeding to payment */
-const KOKOS_VALIDATED_GAMES = new Set(['pubg_uid']);
+/** Games whose UIDs should be validated via Spark /v1/player/lookup before proceeding to payment */
+const SPARK_VALIDATED_GAMES = new Set(['pubg_uid']);
 
 /**
  * Step 3 -> Step 4: Validate UID input and display Payment summary + 1-Tap Method Selection Buttons
@@ -48,43 +48,56 @@ export async function handleUidInput(
     return;
   }
 
-  // --- Kokos UID Validation for PUBG UID / PUBG KR orders ---
+  // --- Spark UID Validation for PUBG UID orders ---
   const selectedGame = session.draftOrder.selectedGame || '';
-  const shouldValidateViaKokos = KOKOS_VALIDATED_GAMES.has(selectedGame) && kokosClient.isConfigured();
+  const shouldValidateViaSpark = SPARK_VALIDATED_GAMES.has(selectedGame) && sparkClient.isConfigured();
 
   let validatedPlayerName: string | undefined;
 
-  if (shouldValidateViaKokos) {
-    const kokosGameId = selectedGame === 'pubg_kr' ? 'pubg_mobile_kr' : 'pubg_mobile';
-
+  if (shouldValidateViaSpark) {
     await whatsappService.sendMessage(phone, `⏳ *Player UID যাচাই করা হচ্ছে...* অনুগ্রহ করে কিছুক্ষণ অপেক্ষা করুন।`);
 
-    const lookupResult = await kokosClient.getCharacter(cleanUid, kokosGameId);
+    const lookupResult = await sparkClient.lookupPlayer(cleanUid);
 
-    if (!lookupResult.success || !lookupResult.name) {
-      console.log(`[UID Validation] Kokos lookup failed for UID ${cleanUid} (game=${kokosGameId}): ${lookupResult.error || 'no name returned'}`);
-
-      await whatsappService.sendInteractiveButtons(
-        phone,
-        `❌ *Player UID সঠিক নয়!*\n\nআপনার প্রদানকৃত UID \`${cleanUid}\` দিয়ে কোনো PUBG Mobile প্লেয়ার খুঁজে পাওয়া যায়নি।\n\n⚠️ অনুগ্রহ করে আপনার সঠিক *Player UID* আবার লিখে পাঠান:`,
-        [{ id: 'btn_main_menu', title: '🔙 মেইন মেনু' }],
-        'সঠিক UID দিন'
-      );
-      return;
-    }
-
-    validatedPlayerName = lookupResult.name;
-    console.log(`[UID Validation] Success: UID=${cleanUid}, Name="${validatedPlayerName}"`);
-
-    // Store validated player name in session for the payment summary
-    db.setSessionState(conversationId, {
-      step: session.step,
-      draftOrder: {
-        ...session.draftOrder,
-        playerUid: cleanUid,
-        playerName: validatedPlayerName
+    if (!lookupResult.success) {
+      if (lookupResult.errorCode === 'PLAYER_BANNED') {
+        console.log(`[UID Validation] Spark reported PLAYER_BANNED for UID ${cleanUid}`);
+        await whatsappService.sendInteractiveButtons(
+          phone,
+          `🚫 *এই PUBG অ্যাকাউন্টটি রেস্ট্রিক্টেড / ব্যানড!*\n\nUID \`${cleanUid}\` অ্যাকাউন্টে UC টপ-আপ করা সম্ভব নয়। অনুগ্রহ করে অন্য একটি সঠিক *Player UID* দিন:`,
+          [{ id: 'btn_main_menu', title: '🔙 মেইন মেনু' }],
+          'অ্যাকাউন্ট রেস্ট্রিক্টেড'
+        );
+        return;
       }
-    });
+
+      if (!lookupResult.isTransient) {
+        console.log(`[UID Validation] Spark rejected UID ${cleanUid} (${lookupResult.errorCode}): ${lookupResult.error || 'not found'}`);
+        await whatsappService.sendInteractiveButtons(
+          phone,
+          `❌ *Player UID সঠিক নয়!*\n\nআপনার প্রদানকৃত UID \`${cleanUid}\` দিয়ে কোনো PUBG Mobile প্লেয়ার খুঁজে পাওয়া যায়নি।\n\n⚠️ অনুগ্রহ করে আপনার সঠিক *Player UID* আবার লিখে পাঠান:`,
+          [{ id: 'btn_main_menu', title: '🔙 মেইন মেনু' }],
+          'সঠিক UID দিন'
+        );
+        return;
+      }
+
+      // Transient upstream/quota/network error — don't falsely tell the customer their UID is invalid
+      console.warn(`[UID Validation] Spark transient lookup error for UID ${cleanUid} (${lookupResult.errorCode}: ${lookupResult.error}). Proceeding with checkout.`);
+    } else if (lookupResult.playerName) {
+      validatedPlayerName = lookupResult.playerName;
+      console.log(`[UID Validation] Success: UID=${cleanUid}, Name="${validatedPlayerName}"`);
+
+      // Store validated player name in session for the payment summary
+      db.setSessionState(conversationId, {
+        step: session.step,
+        draftOrder: {
+          ...session.draftOrder,
+          playerUid: cleanUid,
+          playerName: validatedPlayerName
+        }
+      });
+    }
   }
 
   // Check if this game requires account password after UID/Email (e.g. eFootball Android / iOS)

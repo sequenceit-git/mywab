@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { CategoryIcon } from '@/components/BrandIcons';
 import { CategoryInfo, PricingProduct } from '../types';
-import { KokosStockCheck } from './KokosStockCheck';
+import { SparkStockCheck } from './SparkStockCheck';
 
 interface CategoryAccordionProps {
   cat: CategoryInfo;
@@ -22,14 +22,16 @@ interface CategoryAccordionProps {
   totalCatProducts: number;
   isExpanded: boolean;
   searchQuery: string;
-  kokosGlobalDefault: boolean;
-  kokosPkgToggling: string | null;
-  kokosConfigured: boolean;
-  kokosInventory: Record<string, number> | null;
-  kokosInvLoading: boolean;
-  onCheckKokosInventory: () => void;
-  kokosBulkLoading: boolean;
-  onBulkSetKokosForCategory: (categoryId: string, enable: boolean) => void;
+  sparkGlobalDefault: boolean;
+  sparkPkgToggling: string | null;
+  sparkConfigured: boolean;
+  sparkInventory: Record<string, number> | null;
+  sparkQuotaLeft: number | null;
+  sparkDailyLimit: number | null;
+  sparkInvLoading: boolean;
+  onCheckSparkInventory: () => void;
+  sparkBulkLoading: boolean;
+  onBulkSetSparkForCategory: (categoryId: string, enable: boolean) => void;
   pinexAutoFulfill: boolean;
   pinexToggling: boolean;
   isCategoryToggling: boolean;
@@ -40,7 +42,7 @@ interface CategoryAccordionProps {
   onEditPackage: (product: PricingProduct) => void;
   onDeletePackage: (product: PricingProduct) => void;
   onToggleActive: (product: PricingProduct) => void;
-  onToggleKokosForPackage: (product: PricingProduct) => void;
+  onToggleSparkForPackage: (product: PricingProduct) => void;
   onReorderPackages: (categoryId: string, orderedIds: string[], persist: boolean) => void;
   canReorder: boolean;
 }
@@ -51,14 +53,16 @@ export const CategoryAccordion: React.FC<CategoryAccordionProps> = ({
   totalCatProducts,
   isExpanded,
   searchQuery,
-  kokosGlobalDefault,
-  kokosPkgToggling,
-  kokosConfigured,
-  kokosInventory,
-  kokosInvLoading,
-  onCheckKokosInventory,
-  kokosBulkLoading,
-  onBulkSetKokosForCategory,
+  sparkGlobalDefault,
+  sparkPkgToggling,
+  sparkConfigured,
+  sparkInventory,
+  sparkQuotaLeft,
+  sparkDailyLimit,
+  sparkInvLoading,
+  onCheckSparkInventory,
+  sparkBulkLoading,
+  onBulkSetSparkForCategory,
   pinexAutoFulfill,
   pinexToggling,
   isCategoryToggling,
@@ -69,7 +73,7 @@ export const CategoryAccordion: React.FC<CategoryAccordionProps> = ({
   onEditPackage,
   onDeletePackage,
   onToggleActive,
-  onToggleKokosForPackage,
+  onToggleSparkForPackage,
   onReorderPackages,
   canReorder
 }) => {
@@ -251,13 +255,15 @@ export const CategoryAccordion: React.FC<CategoryAccordionProps> = ({
       {isExpanded && (
         <div className="border-t border-slate-800/80 p-4 sm:p-5 bg-slate-950/40 space-y-3">
           {cat.id === 'game_pubg_uid' && (
-            <KokosStockCheck
-              kokosConfigured={kokosConfigured}
-              kokosInventory={kokosInventory}
-              kokosInvLoading={kokosInvLoading}
-              onCheckInventory={onCheckKokosInventory}
-              bulkLoading={kokosBulkLoading}
-              onBulkSetAutoFulfill={(enable) => onBulkSetKokosForCategory(cat.id, enable)}
+            <SparkStockCheck
+              sparkConfigured={sparkConfigured}
+              sparkInventory={sparkInventory}
+              sparkQuotaLeft={sparkQuotaLeft}
+              sparkDailyLimit={sparkDailyLimit}
+              sparkInvLoading={sparkInvLoading}
+              onCheckInventory={onCheckSparkInventory}
+              bulkLoading={sparkBulkLoading}
+              onBulkSetAutoFulfill={(enable) => onBulkSetSparkForCategory(cat.id, enable)}
             />
           )}
 
@@ -301,7 +307,7 @@ export const CategoryAccordion: React.FC<CategoryAccordionProps> = ({
                         <th className="py-2.5 px-3 text-center">Pinex</th>
                       )}
                       {cat.id === 'game_pubg_uid' && (
-                        <th className="py-2.5 px-3 text-center">Auto-Fulfill (Kokos)</th>
+                        <th className="py-2.5 px-3 text-center">Auto-Fulfill (Spark)</th>
                       )}
                       <th className="py-2.5 px-3 text-right">Actions</th>
                     </tr>
@@ -442,23 +448,23 @@ export const CategoryAccordion: React.FC<CategoryAccordionProps> = ({
                             );
                           })()}
 
-                          {/* Per-Package Kokos Auto-Fulfill Toggle */}
+                          {/* Per-Package Spark Auto-Fulfill Toggle */}
                           {cat.id === 'game_pubg_uid' && (() => {
-                            const kokosEffective = p.kokosAutoFulfill !== undefined ? p.kokosAutoFulfill : kokosGlobalDefault;
-                            const isTogglingThis = kokosPkgToggling === p.id;
+                            const sparkEffective = p.kokosAutoFulfill !== undefined ? p.kokosAutoFulfill : sparkGlobalDefault;
+                            const isTogglingThis = sparkPkgToggling === p.id;
                             return (
                               <td className="py-3 px-3 text-center">
                                 <button
-                                  onClick={() => onToggleKokosForPackage(p)}
+                                  onClick={() => onToggleSparkForPackage(p)}
                                   disabled={isTogglingThis}
-                                  title={kokosEffective ? 'Kokos auto top-up is ON for this package. Click to turn OFF' : 'Kokos auto top-up is OFF for this package. Click to turn ON'}
-                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1 transition disabled:opacity-50 ${kokosEffective
+                                  title={sparkEffective ? 'Spark auto top-up is ON for this package. Click to turn OFF' : 'Spark auto top-up is OFF for this package. Click to turn ON'}
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1 transition disabled:opacity-50 ${sparkEffective
                                       ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-rose-500/15 hover:text-rose-400 hover:border-rose-500/30'
                                       : 'bg-slate-800 text-slate-400 border border-slate-700 hover:bg-emerald-500/15 hover:text-emerald-400'
                                     }`}
                                 >
                                   <Zap className="w-3 h-3 text-amber-400" />
-                                  <span>{isTogglingThis ? '...' : kokosEffective ? 'ON' : 'OFF'}</span>
+                                  <span>{isTogglingThis ? '...' : sparkEffective ? 'ON' : 'OFF'}</span>
                                 </button>
                               </td>
                             );
@@ -574,19 +580,19 @@ export const CategoryAccordion: React.FC<CategoryAccordionProps> = ({
                       </div>
 
                       {cat.id === 'game_pubg_uid' && (() => {
-                        const kokosEffective = p.kokosAutoFulfill !== undefined ? p.kokosAutoFulfill : kokosGlobalDefault;
-                        const isTogglingThis = kokosPkgToggling === p.id;
+                        const sparkEffective = p.kokosAutoFulfill !== undefined ? p.kokosAutoFulfill : sparkGlobalDefault;
+                        const isTogglingThis = sparkPkgToggling === p.id;
                         return (
                           <button
-                            onClick={() => onToggleKokosForPackage(p)}
+                            onClick={() => onToggleSparkForPackage(p)}
                             disabled={isTogglingThis}
-                            className={`w-full text-[10px] font-bold px-2 py-1.5 rounded-lg inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50 ${kokosEffective
+                            className={`w-full text-[10px] font-bold px-2 py-1.5 rounded-lg inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50 ${sparkEffective
                                 ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
                                 : 'bg-slate-800 text-slate-400 border border-slate-700'
                               }`}
                           >
                             <Zap className="w-3 h-3 text-amber-400" />
-                            <span>Kokos Auto-Fulfill: {isTogglingThis ? '...' : kokosEffective ? 'ON' : 'OFF'}</span>
+                            <span>Spark Auto-Fulfill: {isTogglingThis ? '...' : sparkEffective ? 'ON' : 'OFF'}</span>
                           </button>
                         );
                       })()}

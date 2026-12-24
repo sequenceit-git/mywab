@@ -50,12 +50,15 @@ export const env = {
       return Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_WORKER_GROUP_ID);
     },
   },
-  kokos: {
-    get apiToken() {
-      return process.env.KOKOS_API_TOKEN || '';
+  spark: {
+    get apiKey() {
+      return (process.env.SPARK_API_KEY || '').trim().replace(/^["']|["']$/g, '');
+    },
+    get apiUrl() {
+      return (process.env.SPARK_API_URL || 'https://api.pubgredeemerbot.com').trim().replace(/\/$/, '');
     },
     get isConfigured() {
-      return Boolean(process.env.KOKOS_API_TOKEN);
+      return Boolean((process.env.SPARK_API_KEY || '').trim());
     },
   },
   zinipay: {

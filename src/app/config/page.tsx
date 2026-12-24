@@ -5,7 +5,7 @@ import { Header } from '@/components/Header';
 import { Server, RefreshCw } from 'lucide-react';
 import { SystemStatus } from './types';
 import { MongoDbConfigCard } from './components/MongoDbConfigCard';
-import { KokosConfigCard } from './components/KokosConfigCard';
+import { SparkConfigCard, type SparkQuotaSummary, type SparkAccountSummary } from './components/SparkConfigCard';
 import { PinexConfigCard } from './components/PinexConfigCard';
 import { ZiniPayConfigCard } from './components/ZiniPayConfigCard';
 import { WhatsAppConfigCard } from './components/WhatsAppConfigCard';
@@ -19,12 +19,14 @@ export default function ConfigPage() {
   const [tgWebhookLoading, setTgWebhookLoading] = useState(false);
   const [tgWebhookMsg, setTgWebhookMsg] = useState<{ success: boolean; message: string } | null>(null);
 
-  // Kokos Activator API State (auto-fulfillment is now toggled per-package, and stock check
-  // now lives at the top of the Pricing page package list)
-  const [kokosConfigured, setKokosConfigured] = useState<boolean>(false);
-  const [kokosLookupUid, setKokosLookupUid] = useState<string>('');
-  const [kokosLookupLoading, setKokosLookupLoading] = useState<boolean>(false);
-  const [kokosLookupResult, setKokosLookupResult] = useState<{ name?: string; error?: string } | null>(null);
+  // Spark PUBG UC API State (auto-fulfillment is toggled per-package and stock check
+  // lives at the top of the Pricing page package list)
+  const [sparkConfigured, setSparkConfigured] = useState<boolean>(false);
+  const [sparkQuota, setSparkQuota] = useState<SparkQuotaSummary | null>(null);
+  const [sparkAccount, setSparkAccount] = useState<SparkAccountSummary | null>(null);
+  const [sparkLookupUid, setSparkLookupUid] = useState<string>('');
+  const [sparkLookupLoading, setSparkLookupLoading] = useState<boolean>(false);
+  const [sparkLookupResult, setSparkLookupResult] = useState<{ name?: string; error?: string } | null>(null);
 
   // Pinex Activator API State
   const [pinexConfigured, setPinexConfigured] = useState<boolean>(false);
@@ -46,17 +48,19 @@ export default function ConfigPage() {
   const [waTestLoading, setWaTestLoading] = useState(false);
   const [waTestMsg, setWaTestMsg] = useState<{ success: boolean; message: string } | null>(null);
 
-  const fetchKokosStatus = async () => {
+  const fetchSparkStatus = async () => {
     try {
-      const res = await fetch('/api/system/kokos');
+      const res = await fetch('/api/system/spark?diagnostics=true', { cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
         if (data.success) {
-          setKokosConfigured(data.configured);
+          setSparkConfigured(data.configured);
+          setSparkQuota(data.quota || null);
+          setSparkAccount(data.account || null);
         }
       }
     } catch (e) {
-      console.error('Failed to fetch Kokos status:', e);
+      console.error('Failed to fetch Spark status:', e);
     }
   };
 
@@ -180,7 +184,7 @@ export default function ConfigPage() {
           setStatus(data);
         }
       }
-      await fetchKokosStatus();
+      await fetchSparkStatus();
       await fetchPinexStatus();
       await fetchZinipayStatus();
     } catch (err) {
@@ -277,28 +281,28 @@ export default function ConfigPage() {
 
   const handleLookupPlayer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!kokosLookupUid.trim()) return;
-    setKokosLookupLoading(true);
-    setKokosLookupResult(null);
+    if (!sparkLookupUid.trim()) return;
+    setSparkLookupLoading(true);
+    setSparkLookupResult(null);
     try {
-      const res = await fetch('/api/system/kokos', {
+      const res = await fetch('/api/system/spark', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'TEST_LOOKUP',
-          playerId: kokosLookupUid.trim()
+          playerId: sparkLookupUid.trim()
         })
       });
       const data = await res.json();
       if (data.success) {
-        setKokosLookupResult({ name: data.name });
+        setSparkLookupResult({ name: data.name });
       } else {
-        setKokosLookupResult({ error: data.error || 'Player not found' });
+        setSparkLookupResult({ error: data.error || 'Player not found' });
       }
     } catch {
-      setKokosLookupResult({ error: 'Network lookup error' });
+      setSparkLookupResult({ error: 'Network lookup error' });
     } finally {
-      setKokosLookupLoading(false);
+      setSparkLookupLoading(false);
     }
   };
 
@@ -347,13 +351,15 @@ export default function ConfigPage() {
           {/* 1. MongoDB Database Card */}
           <MongoDbConfigCard status={status} />
 
-          {/* 2. Kokos Activator API Card (PUBG UID Auto-Fulfillment) */}
-          <KokosConfigCard
-            kokosConfigured={kokosConfigured}
-            kokosLookupUid={kokosLookupUid}
-            setKokosLookupUid={setKokosLookupUid}
-            kokosLookupLoading={kokosLookupLoading}
-            kokosLookupResult={kokosLookupResult}
+          {/* 2. Spark PUBG UC API Card (PUBG UID Single & Combo Auto-Fulfillment) */}
+          <SparkConfigCard
+            sparkConfigured={sparkConfigured}
+            sparkQuota={sparkQuota}
+            sparkAccount={sparkAccount}
+            sparkLookupUid={sparkLookupUid}
+            setSparkLookupUid={setSparkLookupUid}
+            sparkLookupLoading={sparkLookupLoading}
+            sparkLookupResult={sparkLookupResult}
             onLookupPlayer={handleLookupPlayer}
           />
 

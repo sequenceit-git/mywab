@@ -199,7 +199,7 @@ export function generateOrderCard(
   const { methodLabel, proofLines, isAutoVerified } = formatPaymentDisplayForTelegram(trxId, paymentMethod, invoiceId);
 
   const rawNotes = (order.customer_notes || '').trim();
-  const isInternalNote = rawNotes.startsWith('State Bot Order') || rawNotes.startsWith('Payment Verified') || rawNotes.startsWith('Kokos Auto') || rawNotes.startsWith('Pinex Auto') || rawNotes.startsWith('QR Code forwarded') || rawNotes === 'None';
+  const isInternalNote = rawNotes.startsWith('State Bot Order') || rawNotes.startsWith('Payment Verified') || rawNotes.startsWith('Spark Auto') || rawNotes.startsWith('Kokos Auto') || rawNotes.startsWith('Pinex Auto') || rawNotes.startsWith('QR Code forwarded') || rawNotes === 'None';
 
   // ── Detections ──
   const combinedGameStr = `${gameTitle} ${firstItem?.product_name || ''} ${order.customer_notes || ''}`.toLowerCase();

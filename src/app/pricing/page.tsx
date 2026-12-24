@@ -47,14 +47,16 @@ export default function PricingPage() {
   const [showResetModal, setShowResetModal] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
 
-  // Kokos Auto-Fulfill Status (global value is now only an internal fallback default;
+  // Spark Auto-Fulfill Status (global value is an internal fallback default;
   // actual on/off control happens per-package from the package list)
-  const [kokosAutoFulfill, setKokosAutoFulfill] = useState<boolean>(false);
-  const [kokosPkgToggling, setKokosPkgToggling] = useState<string | null>(null);
-  const [kokosConfigured, setKokosConfigured] = useState<boolean>(false);
-  const [kokosInventory, setKokosInventory] = useState<Record<string, number> | null>(null);
-  const [kokosInvLoading, setKokosInvLoading] = useState<boolean>(false);
-  const [kokosBulkLoading, setKokosBulkLoading] = useState<boolean>(false);
+  const [sparkAutoFulfill, setSparkAutoFulfill] = useState<boolean>(false);
+  const [sparkPkgToggling, setSparkPkgToggling] = useState<string | null>(null);
+  const [sparkConfigured, setSparkConfigured] = useState<boolean>(false);
+  const [sparkInventory, setSparkInventory] = useState<Record<string, number> | null>(null);
+  const [sparkQuotaLeft, setSparkQuotaLeft] = useState<number | null>(null);
+  const [sparkDailyLimit, setSparkDailyLimit] = useState<number | null>(null);
+  const [sparkInvLoading, setSparkInvLoading] = useState<boolean>(false);
+  const [sparkBulkLoading, setSparkBulkLoading] = useState<boolean>(false);
 
   // Pinex Free Fire Auto-Fulfill Status
   const [pinexAutoFulfill, setPinexAutoFulfill] = useState<boolean>(true);
@@ -63,14 +65,14 @@ export default function PricingPage() {
   // Category ON/OFF Toggle Status
   const [togglingCategoryId, setTogglingCategoryId] = useState<string | null>(null);
 
-  const fetchKokosStatus = async () => {
+  const fetchSparkStatus = async () => {
     try {
-      const res = await fetch('/api/system/kokos', { cache: 'no-store' });
+      const res = await fetch('/api/system/spark', { cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
         if (data.success) {
-          setKokosAutoFulfill(data.autoFulfillEnabled);
-          setKokosConfigured(data.configured);
+          setSparkAutoFulfill(data.autoFulfillEnabled);
+          setSparkConfigured(data.configured);
         }
       }
     } catch (e) {
@@ -78,20 +80,24 @@ export default function PricingPage() {
     }
   };
 
-  const handleCheckKokosInventory = async () => {
-    setKokosInvLoading(true);
+  const handleCheckSparkInventory = async () => {
+    setSparkInvLoading(true);
     try {
-      const res = await fetch('/api/system/kokos?inventory=true');
+      const res = await fetch('/api/system/spark?inventory=true', { cache: 'no-store' });
       const data = await res.json();
       if (data.success && data.inventory) {
-        setKokosInventory(data.inventory);
+        setSparkInventory(data.inventory);
       } else {
-        setKokosInventory({});
+        setSparkInventory({});
+      }
+      if (data.quota) {
+        setSparkQuotaLeft(data.quota.totalLeftApprox ?? null);
+        setSparkDailyLimit(data.quota.dailyLimit ?? null);
       }
     } catch (e) {
-      console.error('Failed to fetch Kokos inventory:', e);
+      console.error('Failed to fetch Spark inventory:', e);
     } finally {
-      setKokosInvLoading(false);
+      setSparkInvLoading(false);
     }
   };
 
@@ -143,7 +149,7 @@ export default function PricingPage() {
           setStats(data.stats || null);
         }
       }
-      await fetchKokosStatus();
+      await fetchSparkStatus();
       await fetchPinexStatus();
     } catch (err) {
       console.error('Failed to fetch pricing catalog:', err);
@@ -371,11 +377,11 @@ export default function PricingPage() {
     }
   };
 
-  // Toggle Kokos auto-fulfillment directly for one package from the list
-  const handleToggleKokosForPackage = async (product: PricingProduct) => {
-    setKokosPkgToggling(product.id);
+  // Toggle Spark auto-fulfillment directly for one package from the list
+  const handleToggleSparkForPackage = async (product: PricingProduct) => {
+    setSparkPkgToggling(product.id);
     try {
-      const effective = product.kokosAutoFulfill !== undefined ? product.kokosAutoFulfill : kokosAutoFulfill;
+      const effective = product.kokosAutoFulfill !== undefined ? product.kokosAutoFulfill : sparkAutoFulfill;
       await fetch('/api/pricing', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -386,18 +392,18 @@ export default function PricingPage() {
       });
       await fetchPricing();
     } catch (err) {
-      console.error('Failed to toggle Kokos auto-fulfillment for package:', err);
+      console.error('Failed to toggle Spark auto-fulfillment for package:', err);
     } finally {
-      setKokosPkgToggling(null);
+      setSparkPkgToggling(null);
     }
   };
 
-  // Bulk turn Kokos auto-fulfillment ON or OFF for every package in a category
-  const handleBulkSetKokosForCategory = async (categoryId: string, enable: boolean) => {
+  // Bulk turn Spark auto-fulfillment ON or OFF for every package in a category
+  const handleBulkSetSparkForCategory = async (categoryId: string, enable: boolean) => {
     const catProducts = products.filter((p) => p.categoryId === categoryId);
     if (catProducts.length === 0) return;
 
-    setKokosBulkLoading(true);
+    setSparkBulkLoading(true);
     try {
       await Promise.all(
         catProducts.map((p) =>
@@ -413,9 +419,9 @@ export default function PricingPage() {
       );
       await fetchPricing();
     } catch (err) {
-      console.error('Failed to bulk-toggle Kokos auto-fulfillment for category:', err);
+      console.error('Failed to bulk-toggle Spark auto-fulfillment for category:', err);
     } finally {
-      setKokosBulkLoading(false);
+      setSparkBulkLoading(false);
     }
   };
 
@@ -586,14 +592,16 @@ export default function PricingPage() {
                   totalCatProducts={totalCatProducts}
                   isExpanded={isExpanded}
                   searchQuery={query}
-                  kokosGlobalDefault={kokosAutoFulfill}
-                  kokosPkgToggling={kokosPkgToggling}
-                  kokosConfigured={kokosConfigured}
-                  kokosInventory={kokosInventory}
-                  kokosInvLoading={kokosInvLoading}
-                  onCheckKokosInventory={handleCheckKokosInventory}
-                  kokosBulkLoading={kokosBulkLoading}
-                  onBulkSetKokosForCategory={handleBulkSetKokosForCategory}
+                  sparkGlobalDefault={sparkAutoFulfill}
+                  sparkPkgToggling={sparkPkgToggling}
+                  sparkConfigured={sparkConfigured}
+                  sparkInventory={sparkInventory}
+                  sparkQuotaLeft={sparkQuotaLeft}
+                  sparkDailyLimit={sparkDailyLimit}
+                  sparkInvLoading={sparkInvLoading}
+                  onCheckSparkInventory={handleCheckSparkInventory}
+                  sparkBulkLoading={sparkBulkLoading}
+                  onBulkSetSparkForCategory={handleBulkSetSparkForCategory}
                   pinexAutoFulfill={pinexAutoFulfill}
                   pinexToggling={pinexToggling}
                   isCategoryToggling={togglingCategoryId === cat.id}
@@ -604,7 +612,7 @@ export default function PricingPage() {
                   onEditPackage={handleOpenEdit}
                   onDeletePackage={(product) => setDeletingProduct(product)}
                   onToggleActive={handleToggleActive}
-                  onToggleKokosForPackage={handleToggleKokosForPackage}
+                  onToggleSparkForPackage={handleToggleSparkForPackage}
                   onReorderPackages={handleReorderPackages}
                   canReorder={!query}
                 />
