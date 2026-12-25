@@ -114,6 +114,7 @@ export async function reconcilePendingPayments(): Promise<{ checked: number; ful
         trx_id: { $ne: null },
         current_worker: null,
         telegram_message_id: null,
+        $or: [{ spark_receipt: null }, { spark_receipt: { $exists: false } }],
         updated_at: { $lte: new Date(now - FULFILLMENT_STALE_GRACE_MS).toISOString() },
         created_at: {
           $gte: new Date(now - MAX_AGE_MS).toISOString()
@@ -127,12 +128,12 @@ export async function reconcilePendingPayments(): Promise<{ checked: number; ful
         if (isPaymentFulfillmentInFlight(stuckOrder.order_id)) {
           continue;
         }
-        console.warn(`[PaymentReconciler] Auto-recovering paid order #${stuckOrder.order_id} to Telegram queue...`);
-        if (stuckOrder.status !== 'PENDING_CLAIM') {
-          await db.updateOrderStatus(stuckOrder.order_id, 'PENDING_CLAIM', { isAdminOverride: true });
+        const recovered = await db.recoverStuckOrderToPendingClaim(stuckOrder.order_id, FULFILLMENT_STALE_GRACE_MS);
+        if (!recovered) {
+          continue;
         }
-        const refreshed = (await db.getOrderByCode(stuckOrder.order_id)) || stuckOrder;
-        await telegramQueue.enqueueOrder(refreshed);
+        console.warn(`[PaymentReconciler] Auto-recovering paid order #${recovered.order_id} to Telegram queue...`);
+        await telegramQueue.enqueueOrder(recovered);
       }
     } catch (stuckErr) {
       console.error('[PaymentReconciler Stuck Recovery Error]:', stuckErr);

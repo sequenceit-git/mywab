@@ -84,6 +84,7 @@ export interface OrderItem {
 
 export interface SparkReceiptRowData {
   result_index: number;
+  spark_job_id?: string;
   order_number: string;
   order_time_display: string;
   order_time_unix?: number;

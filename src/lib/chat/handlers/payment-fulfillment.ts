@@ -60,23 +60,18 @@ export async function handleCheckPayment(
     }
     db.setSessionState(conversationId, { step: 'IDLE' });
 
-    // Self-healing: If paid order is unassigned and undispatched to Telegram, dispatch immediately
-    // (skip while auto-fulfillment like Kokos/Pinex is still running or within grace window)
-    const updatedAgeMs = Date.now() - new Date(order.updated_at || order.created_at).getTime();
-    const canSelfHeal =
-      !isPaymentFulfillmentInFlight(order.order_id) &&
-      (order.status !== 'PROCESSING' || !Number.isFinite(updatedAgeMs) || updatedAgeMs >= FULFILLMENT_STALE_GRACE_MS);
-
-    if (order.status !== 'DELIVERED' && !order.current_worker && !order.telegram_message_id && canSelfHeal) {
-      console.warn(`[handleCheckPayment Healing] Paid order #${order.order_id} has no worker or Telegram card. Dispatching to staff queue now...`);
-      if (order.status !== 'PENDING_CLAIM') {
-        await db.updateOrderStatus(order.order_id, 'PENDING_CLAIM', { isAdminOverride: true });
-        order = (await db.getOrderByCode(order.order_id)) || order;
-      }
-      try {
-        await telegramQueue.enqueueOrder(order);
-      } catch (tgErr) {
-        console.error('[handleCheckPayment Healing Telegram Dispatch Error]:', tgErr);
+    // Self-healing: If paid order is genuinely stuck (never DELIVERED / auto-fulfilled / active),
+    // atomically recover to PENDING_CLAIM and dispatch to Telegram staff queue.
+    if (!isPaymentFulfillmentInFlight(order.order_id)) {
+      const recovered = await db.recoverStuckOrderToPendingClaim(order.order_id, FULFILLMENT_STALE_GRACE_MS);
+      if (recovered) {
+        order = recovered;
+        console.warn(`[handleCheckPayment Healing] Paid order #${order.order_id} has no worker or Telegram card. Dispatching to staff queue now...`);
+        try {
+          await telegramQueue.enqueueOrder(order);
+        } catch (tgErr) {
+          console.error('[handleCheckPayment Healing Telegram Dispatch Error]:', tgErr);
+        }
       }
     }
 

@@ -32,7 +32,7 @@ export async function GET(
     }
 
     const row = receipt.rows[requestedIndex] || receipt.rows[0];
-    const rendered = await getSparkInvoiceImageBuffer(receipt.job_id || undefined, row);
+    const rendered = await getSparkInvoiceImageBuffer(row.spark_job_id || receipt.job_id || undefined, row);
 
     return new NextResponse(new Uint8Array(rendered.buffer), {
       status: 200,

@@ -24,7 +24,8 @@ function normalizeRowToReceiptData(
     'N/A';
 
   return {
-    result_index: index,
+    result_index: typeof row.result_index === 'number' ? row.result_index : index,
+    ...(row.spark_job_id ? { spark_job_id: row.spark_job_id } : {}),
     order_number: String(orderNumber),
     order_time_display: String(details?.order_time_display || ''),
     order_time_unix: typeof details?.order_time_unix === 'number' ? details.order_time_unix : undefined,
@@ -179,7 +180,7 @@ export const sparkInvoiceService = {
     for (let i = 0; i < totalRows; i++) {
       const row = receipt.rows[i];
       try {
-        const rendered = await getSparkInvoiceImageBuffer(receipt.job_id || undefined, row);
+        const rendered = await getSparkInvoiceImageBuffer(row.spark_job_id || receipt.job_id || undefined, row);
         sources.push(rendered.source);
 
         const partSuffix = totalRows > 1 ? ` (${i + 1}/${totalRows})` : '';

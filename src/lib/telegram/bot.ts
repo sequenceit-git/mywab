@@ -1,5 +1,6 @@
 import { Order } from '@/types';
 import { db } from '../db';
+import { isOrderAutoFulfilled } from '../db/repositories/orders';
 import { env } from '../config/env';
 import { telegramClient } from './client';
 import {
@@ -63,7 +64,7 @@ export const telegramBot = {
   async dispatchNewOrder(
     order: Order,
     queueCount?: number,
-    options?: { force?: boolean }
+    options?: { force?: boolean; allowDelivered?: boolean }
   ): Promise<{ success: boolean; messageId?: number; error?: string }> {
     if (!env.telegram.isConfigured) {
       const errorMsg = 'Telegram Worker Bot not configured in environment';
@@ -72,8 +73,9 @@ export const telegramBot = {
     }
 
     const orderKey = (order.order_id || order.id || '').toUpperCase();
+    let targetOrder = order;
 
-    // Guard: Prevent duplicate dispatch unless force is explicitly requested (e.g. admin manual re-dispatch)
+    // Guard: Prevent duplicate or post-auto-fulfillment dispatch unless force is explicitly requested
     if (!options?.force) {
       // 1. Check in-memory in-flight dispatch lock
       if (orderKey && inFlightDispatches.has(orderKey)) {
@@ -87,18 +89,36 @@ export const telegramBot = {
         return { success: true, messageId: order.telegram_message_id };
       }
 
-      // 3. Re-fetch fresh order from DB to verify it wasn't dispatched by a concurrent process
+      // 3. Re-fetch fresh order from DB to verify it wasn't dispatched or auto-fulfilled concurrently
       const freshOrder = await db.getOrderByCode(order.order_id);
+      if (freshOrder) {
+        targetOrder = freshOrder;
+      }
       if (freshOrder?.telegram_message_id) {
         console.log(`[Telegram Dispatch Guard] Fresh DB check: Order #${order.order_id} already has telegram_message_id=${freshOrder.telegram_message_id}. Skipping duplicate.`);
         order.telegram_message_id = freshOrder.telegram_message_id;
         return { success: true, messageId: freshOrder.telegram_message_id };
       }
 
+      if (
+        !options?.allowDelivered &&
+        (
+          targetOrder.status === 'DELIVERED' ||
+          targetOrder.status === 'CANCELLED' ||
+          targetOrder.status === 'PROCESSING' ||
+          isOrderAutoFulfilled(targetOrder)
+        )
+      ) {
+        console.log(`[Telegram Dispatch Guard] Order #${targetOrder.order_id} is ${targetOrder.status} / auto-fulfilled. Blocking Telegram dispatch.`);
+        return { success: false, error: 'Order already fulfilled or in-flight' };
+      }
+
       // 4. Atomic DB claim — works across processes/instances. Only one caller can win.
-      const claimed = await db.claimTelegramDispatch(order.order_id);
+      const claimed = await db.claimTelegramDispatch(order.order_id, 60_000, {
+        allowDelivered: options?.allowDelivered
+      });
       if (!claimed) {
-        console.log(`[Telegram Dispatch Guard] Order #${order.order_id} already dispatched or being dispatched by another process. Skipping duplicate.`);
+        console.log(`[Telegram Dispatch Guard] Order #${order.order_id} already dispatched, auto-fulfilled, or locked by another process. Skipping duplicate.`);
         return { success: true, messageId: freshOrder?.telegram_message_id || undefined };
       }
     }
@@ -106,7 +126,7 @@ export const telegramBot = {
     if (orderKey) inFlightDispatches.add(orderKey);
     let sent = false;
 
-    const { cardHtml, replyMarkup } = generateOrderCard(order, undefined, queueCount);
+    const { cardHtml, replyMarkup } = generateOrderCard(targetOrder, undefined, queueCount);
 
     try {
       const sendRes = await telegramClient.sendMessage(env.telegram.workerGroupId, cardHtml, {
@@ -117,7 +137,8 @@ export const telegramBot = {
       if (sendRes.ok && sendRes.result?.message_id) {
         sent = true;
         order.telegram_message_id = sendRes.result.message_id;
-        await db.updateOrderTelegramMessageId(order.id, sendRes.result.message_id);
+        targetOrder.telegram_message_id = sendRes.result.message_id;
+        await db.updateOrderTelegramMessageId(targetOrder.id, sendRes.result.message_id);
         return { success: true, messageId: sendRes.result.message_id };
       }
       return { success: false, error: 'Failed to dispatch to Telegram' };
@@ -145,6 +166,12 @@ export const telegramBot = {
 
     const { cardHtml, replyMarkup } = generateOrderCard(order, options.workerName);
     const prevMsgId = order.telegram_message_id;
+
+    // Never create a brand-new Telegram card for an already-delivered or auto-fulfilled order that had no card
+    if (!prevMsgId && (order.status === 'DELIVERED' || isOrderAutoFulfilled(order))) {
+      console.log(`[Telegram Sync Guard] Order #${order.order_id} has no Telegram card and is ${order.status}/auto-fulfilled. Skipping sync.`);
+      return { success: true };
+    }
 
     console.log(`[Telegram Sync] Syncing Order #${order.order_id} -> Status: ${order.status} | Prev Msg ID: ${prevMsgId}`);
 

@@ -27,6 +27,29 @@ export * from './orders/order-query';
 export * from './orders/order-queue';
 export * from './orders/order-invoice';
 
+/**
+ * True when an order has been 100% auto-fulfilled (Spark, Pinex, or legacy Kokos)
+ * and must NEVER be dispatched to the Telegram worker claim queue.
+ * Partial auto-fulfillments still require manual completion and return false.
+ */
+export function isOrderAutoFulfilled(
+  order?: Pick<Order, 'customer_notes' | 'spark_receipt'> | null
+): boolean {
+  if (!order) return false;
+  if (order.spark_receipt && Array.isArray(order.spark_receipt.rows) && order.spark_receipt.rows.length > 0) {
+    return true;
+  }
+  const notes = order.customer_notes || '';
+  if (notes.includes('Partial Spark Auto-Fulfilled') || notes.includes('Partial Kokos Auto-Fulfilled')) {
+    return false;
+  }
+  return (
+    notes.includes('Spark Auto-Fulfilled') ||
+    notes.includes('Pinex Auto-Fulfilled') ||
+    notes.includes('Kokos Auto-Fulfilled')
+  );
+}
+
 export const ordersRepository = {
   hydrateOrder,
   createOrder,
@@ -148,31 +171,41 @@ export const ordersRepository = {
 
   /**
    * Atomically claim the right to post a NEW order card to the Telegram group.
-   * Succeeds only if the order has no telegram_message_id yet and no other
-   * process holds a fresh dispatch lock. Prevents duplicate group notifications
-   * when webhook, verify route, reconciler and queue race on the same order.
+   * Succeeds only if the order has no telegram_message_id yet, no other process holds
+   * a fresh dispatch lock, and (unless allowDelivered is set) the order is not already
+   * DELIVERED, CANCELLED, PROCESSING, or Spark auto-fulfilled.
    */
-  async claimTelegramDispatch(orderIdCodeOrId: string, lockMs = 60_000): Promise<boolean> {
+  async claimTelegramDispatch(
+    orderIdCodeOrId: string,
+    lockMs = 60_000,
+    options?: { allowDelivered?: boolean }
+  ): Promise<boolean> {
     const now = new Date();
     const staleBefore = new Date(now.getTime() - lockMs).toISOString();
+    const allowDelivered = Boolean(options?.allowDelivered);
 
     if (isDbConfigured()) {
       try {
         await connectToDatabase();
-        const res = await OrderModel.updateOne(
+        const conditions: Record<string, any>[] = [
+          { $or: [{ id: orderIdCodeOrId }, { order_id: orderIdCodeOrId }] },
+          { $or: [{ telegram_message_id: null }, { telegram_message_id: { $exists: false } }] },
           {
-            $and: [
-              { $or: [{ id: orderIdCodeOrId }, { order_id: orderIdCodeOrId }] },
-              { $or: [{ telegram_message_id: null }, { telegram_message_id: { $exists: false } }] },
-              {
-                $or: [
-                  { telegram_dispatch_lock: null },
-                  { telegram_dispatch_lock: { $exists: false } },
-                  { telegram_dispatch_lock: { $lt: staleBefore } }
-                ]
-              }
+            $or: [
+              { telegram_dispatch_lock: null },
+              { telegram_dispatch_lock: { $exists: false } },
+              { telegram_dispatch_lock: { $lt: staleBefore } }
             ]
-          },
+          }
+        ];
+
+        if (!allowDelivered) {
+          conditions.push({ status: { $nin: ['DELIVERED', 'CANCELLED', 'PROCESSING'] } });
+          conditions.push({ $or: [{ spark_receipt: null }, { spark_receipt: { $exists: false } }] });
+        }
+
+        const res = await OrderModel.updateOne(
+          { $and: conditions },
           { $set: { telegram_dispatch_lock: now.toISOString() } }
         );
         return res.modifiedCount === 1;
@@ -186,11 +219,121 @@ export const ordersRepository = {
       if (o.id === orderIdCodeOrId || o.order_id.toLowerCase() === orderIdCodeOrId.toLowerCase()) {
         const lock = (o as Order & { telegram_dispatch_lock?: string | null }).telegram_dispatch_lock;
         if (o.telegram_message_id || (lock && lock >= staleBefore)) return false;
+        if (
+          !allowDelivered &&
+          (['DELIVERED', 'CANCELLED', 'PROCESSING'].includes(o.status) || isOrderAutoFulfilled(o))
+        ) {
+          return false;
+        }
         (o as Order & { telegram_dispatch_lock?: string | null }).telegram_dispatch_lock = now.toISOString();
         return true;
       }
     }
     return false;
+  },
+
+  /**
+   * Atomically recover a paid order that was left unassigned and undispatched to Telegram.
+   * Refuses to touch DELIVERED, CANCELLED, CLAIMED, auto-fulfilled, already-dispatched,
+   * or freshly-updated PROCESSING orders so self-healing can never downgrade or steal
+   * an in-flight/completed auto-topup order.
+   */
+  async recoverStuckOrderToPendingClaim(
+    orderIdCode: string,
+    staleGraceMs: number
+  ): Promise<Order | null> {
+    const fresh = await getOrderByCode(orderIdCode);
+    if (!fresh) return null;
+
+    if (
+      !fresh.trx_id ||
+      fresh.current_worker ||
+      fresh.telegram_message_id ||
+      fresh.status === 'DELIVERED' ||
+      fresh.status === 'CANCELLED' ||
+      isOrderAutoFulfilled(fresh)
+    ) {
+      return null;
+    }
+
+    if (fresh.status === 'PENDING_CLAIM') {
+      return fresh;
+    }
+
+    if (fresh.status !== 'PROCESSING') {
+      return null;
+    }
+
+    const now = Date.now();
+    const staleBeforeIso = new Date(now - staleGraceMs).toISOString();
+    const updatedMs = new Date(fresh.updated_at || fresh.created_at).getTime();
+    if (Number.isFinite(updatedMs) && now - updatedMs < staleGraceMs) {
+      return null;
+    }
+
+    const nowIso = new Date(now).toISOString();
+
+    if (isDbConfigured()) {
+      try {
+        await connectToDatabase();
+        const updated = await OrderModel.findOneAndUpdate(
+          {
+            $and: [
+              { $or: [{ order_id: fresh.order_id }, { id: fresh.id }] },
+              { status: 'PROCESSING' },
+              { trx_id: { $ne: null } },
+              { $or: [{ current_worker: null }, { current_worker: { $exists: false } }] },
+              { $or: [{ telegram_message_id: null }, { telegram_message_id: { $exists: false } }] },
+              { $or: [{ spark_receipt: null }, { spark_receipt: { $exists: false } }] },
+              { updated_at: { $lte: staleBeforeIso } }
+            ]
+          },
+          {
+            $set: {
+              status: 'PENDING_CLAIM',
+              current_worker: null,
+              updated_at: nowIso
+            }
+          },
+          { new: true }
+        ).lean();
+
+        if (!updated) return null;
+        const hydrated = hydrateOrder(updated);
+        if (isOrderAutoFulfilled(hydrated)) return null;
+
+        for (const o of mockStore.orders.values()) {
+          if (o.order_id.toUpperCase() === fresh.order_id.toUpperCase() || o.id === fresh.id) {
+            o.status = 'PENDING_CLAIM';
+            o.current_worker = undefined;
+            o.updated_at = nowIso;
+          }
+        }
+        return hydrated;
+      } catch (err) {
+        console.error('[MongoDB recoverStuckOrderToPendingClaim error]:', err);
+        return null;
+      }
+    }
+
+    for (const o of mockStore.orders.values()) {
+      if (o.order_id.toUpperCase() === fresh.order_id.toUpperCase() || o.id === fresh.id) {
+        if (
+          o.status !== 'PROCESSING' ||
+          !o.trx_id ||
+          o.current_worker ||
+          o.telegram_message_id ||
+          isOrderAutoFulfilled(o)
+        ) {
+          return null;
+        }
+        o.status = 'PENDING_CLAIM';
+        o.current_worker = undefined;
+        o.updated_at = nowIso;
+        return hydrateOrder(o);
+      }
+    }
+    return null;
   },
 
   /** Release a dispatch claim (used when the Telegram send failed so a retry can happen). */

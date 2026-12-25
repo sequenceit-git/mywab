@@ -1,9 +1,11 @@
 import { db } from '../db';
+import { isOrderAutoFulfilled } from '../db/repositories/orders';
 import { whatsappService, logBotMessageToConversation } from '../whatsapp/service';
 import { telegramBot, telegramQueue } from '../telegram/bot';
 import {
   sparkClient,
-  decomposeSparkPicks
+  decomposeSparkPicks,
+  buildBadStockRetryPicks
 } from '../spark/client';
 import { sparkInvoiceService } from './spark-invoice';
 import { pinexClient } from '../pinex/client';
@@ -38,8 +40,9 @@ const activePaymentLocks: Set<string> =
   globalThis.__wapActivePaymentLocks ||
   (globalThis.__wapActivePaymentLocks = new Set<string>());
 
-// Spark combo & risk-clear jobs can run 1–3 min, so give a 4-minute grace window
-export const FULFILLMENT_STALE_GRACE_MS = 240 * 1000;
+// Spark combo, risk-clear, and bad-stock retry jobs can run 1–4 min, so give a 5-minute grace window
+export const FULFILLMENT_STALE_GRACE_MS = 300 * 1000;
+const MAX_SPARK_BAD_STOCK_RETRIES = 2;
 
 export function isPaymentFulfillmentInFlight(orderIdCode?: string | null): boolean {
   const key = (orderIdCode || '').trim().toUpperCase();
@@ -86,9 +89,12 @@ export const orderPaymentService = {
     activePaymentLocks.add(lockKey);
 
     try {
-      // 3. Idempotency Check: Don't re-fulfill if already delivered
-      if (order.status === 'DELIVERED') {
-        console.log(`[OrderPaymentService Idempotency] Order #${order.order_id} is already DELIVERED. Skipping duplicate.`);
+      // Re-read fresh order state inside the mutex so concurrent completions are always visible
+      order = (await db.getOrderByCode(order.order_id)) || order;
+
+      // 3. Idempotency Check: Don't re-fulfill if already delivered or auto-fulfilled
+      if (order.status === 'DELIVERED' || isOrderAutoFulfilled(order)) {
+        console.log(`[OrderPaymentService Idempotency] Order #${order.order_id} is already ${order.status}/auto-fulfilled. Skipping duplicate.`);
         return {
           success: true,
           alreadyProcessed: true,
@@ -125,18 +131,26 @@ export const orderPaymentService = {
           };
         }
 
-        // Self-Healing: Payment was recorded but order was left unassigned and undispatched to Telegram!
-        console.warn(`[OrderPaymentService Healing] Order #${order.order_id} has trx_id=${order.trx_id} but is unassigned and undispatched! Dispatching to Telegram staff queue...`);
-        if (order.status !== 'PENDING_CLAIM') {
-          await db.updateOrderStatus(order.order_id, 'PENDING_CLAIM', { isAdminOverride: true });
-          order = (await db.getOrderByCode(order.order_id)) || order;
+        // Self-Healing: Atomically verify order is genuinely stuck (never DELIVERED / auto-fulfilled) before dispatching
+        const recovered = await db.recoverStuckOrderToPendingClaim(order.order_id, FULFILLMENT_STALE_GRACE_MS);
+        if (!recovered) {
+          const latest = (await db.getOrderByCode(order.order_id)) || order;
+          console.log(`[OrderPaymentService Idempotency] Order #${latest.order_id} is no longer eligible for recovery (status=${latest.status}). Skipping Telegram dispatch.`);
+          return {
+            success: true,
+            alreadyProcessed: true,
+            order: latest,
+            message: `Order #${latest.order_id} already handled.`
+          };
         }
-        await telegramQueue.enqueueOrder(order);
+
+        console.warn(`[OrderPaymentService Healing] Order #${recovered.order_id} has trx_id=${recovered.trx_id} but is unassigned and undispatched! Dispatching to Telegram staff queue...`);
+        await telegramQueue.enqueueOrder(recovered);
         return {
           success: true,
-          order,
+          order: recovered,
           deliveryType: 'TELEGRAM_WORKER',
-          message: `Order #${order.order_id} recovered and dispatched to Telegram staff.`
+          message: `Order #${recovered.order_id} recovered and dispatched to Telegram staff.`
         };
       }
 
@@ -268,6 +282,7 @@ export const orderPaymentService = {
         const freshNotes = currentOrderFresh?.customer_notes || '';
         const alreadyAutoRedeemed =
           currentOrderFresh?.status === 'DELIVERED' ||
+          isOrderAutoFulfilled(currentOrderFresh) ||
           freshNotes.includes('Spark Auto-Fulfilled') ||
           freshNotes.includes('Partial Spark Auto-Fulfilled') ||
           freshNotes.includes('Spark Job') ||
@@ -318,20 +333,91 @@ export const orderPaymentService = {
         if (canSubmitSpark) {
           console.log(`[Spark Auto-Fulfill] Submitting single Spark job for ${denomination} UC (${JSON.stringify(decomposed.picks)}) -> Player ${playerUid}...`);
 
-          const sparkResult = await sparkClient.redeemFromStock(playerUid, decomposed.picks);
+          let sparkResult = await sparkClient.redeemFromStock(playerUid, decomposed.picks);
 
           console.log(`[Spark Debug] redeemFromStock result: status=${sparkResult.status} | jobId=${sparkResult.jobId || 'NONE'} | redeemedUc=${sparkResult.redeemedUc}/${sparkResult.totalRequestedUc} | orders=${JSON.stringify(sparkResult.orderNumbers)} | error=${sparkResult.error || 'NONE'}`);
 
+          // Auto-retry ONLY failed bad-stock vouchers (e.g. REDEEM_CODE_ALREADY_USED, which Spark auto-removes)
+          // so stale stock codes don't cause unnecessary Telegram escalations when fresh stock is available.
+          for (let retryAttempt = 1; retryAttempt <= MAX_SPARK_BAD_STOCK_RETRIES && sparkResult.status !== 'FULL_SUCCESS'; retryAttempt++) {
+            const retryPlan = buildBadStockRetryPicks(sparkResult.failedRows);
+            if (!retryPlan) break;
+
+            const [retryStock, retryQuota] = await Promise.all([
+              sparkClient.getStockSummary(),
+              sparkClient.getQuota()
+            ]);
+
+            let canRetry = Boolean(retryStock.success && retryStock.inventory);
+            if (canRetry && retryStock.inventory) {
+              for (const [denom, need] of Object.entries(retryPlan.picks)) {
+                const avail = Number(retryStock.inventory[denom] ?? 0);
+                if (!Number.isFinite(avail) || avail < need) {
+                  canRetry = false;
+                  console.warn(`[Spark Auto-Retry ${retryAttempt}] Insufficient fresh stock for ${denom} UC (need ${need}, have ${avail}). Stopping retry.`);
+                  break;
+                }
+              }
+            }
+            if (canRetry && retryQuota.success && typeof retryQuota.totalLeftApprox === 'number' && retryQuota.totalLeftApprox < retryPlan.totalCodes) {
+              canRetry = false;
+              console.warn(`[Spark Auto-Retry ${retryAttempt}] Insufficient Spark quota (need ${retryPlan.totalCodes}, have ${retryQuota.totalLeftApprox}). Stopping retry.`);
+            }
+            if (!canRetry) break;
+
+            console.log(`[Spark Auto-Retry ${retryAttempt}/${MAX_SPARK_BAD_STOCK_RETRIES}] Retrying bad stock vouchers ${JSON.stringify(retryPlan.picks)} for Order #${order.order_id} -> Player ${playerUid}...`);
+            const retryRes = await sparkClient.redeemFromStock(playerUid, retryPlan.picks);
+
+            const mergedSucceeded = [...sparkResult.succeededRows, ...retryRes.succeededRows];
+            const mergedOrderNumbers = [...sparkResult.orderNumbers, ...retryRes.orderNumbers];
+            const mergedJobIds = [
+              ...(sparkResult.jobIds || (sparkResult.jobId ? [sparkResult.jobId] : [])),
+              ...(retryRes.jobIds || (retryRes.jobId ? [retryRes.jobId] : []))
+            ];
+            const mergedRedeemedUc = sparkResult.redeemedUc + retryRes.redeemedUc;
+            const mergedTookMs = sparkResult.tookMs + retryRes.tookMs;
+            const mergedPlayerName = sparkResult.playerName || retryRes.playerName;
+            const remainingFailed = retryRes.failedRows;
+
+            const isNowFull =
+              mergedSucceeded.length === decomposed.totalCodes &&
+              remainingFailed.length === 0 &&
+              retryRes.status === 'FULL_SUCCESS';
+
+            sparkResult = {
+              status: isNowFull
+                ? 'FULL_SUCCESS'
+                : mergedSucceeded.length > 0
+                ? 'PARTIAL_SUCCESS'
+                : 'FAILED',
+              jobId: sparkResult.jobId || retryRes.jobId,
+              jobIds: mergedJobIds,
+              playerName: mergedPlayerName,
+              redeemedUc: isNowFull ? (denomination || mergedRedeemedUc) : mergedRedeemedUc,
+              totalRequestedUc: sparkResult.totalRequestedUc,
+              succeededRows: mergedSucceeded,
+              failedRows: remainingFailed,
+              orderNumbers: mergedOrderNumbers,
+              tookMs: mergedTookMs,
+              ...(isNowFull ? {} : { error: retryRes.error || sparkResult.error })
+            };
+
+            console.log(`[Spark Auto-Retry ${retryAttempt}] Merged outcome: status=${sparkResult.status} | redeemedUc=${sparkResult.redeemedUc}/${sparkResult.totalRequestedUc} | jobs=${mergedJobIds.join(',')} | orders=${JSON.stringify(mergedOrderNumbers)}`);
+          }
+
           if (sparkResult.status === 'FULL_SUCCESS') {
+            const jobRef = sparkResult.jobIds && sparkResult.jobIds.length > 1
+              ? sparkResult.jobIds.join(', ')
+              : (sparkResult.jobId || 'N/A');
             const orderRef = sparkResult.orderNumbers.length > 0
               ? sparkResult.orderNumbers.join(', ')
               : (sparkResult.jobId || 'SPARK');
             const playerName = sparkResult.playerName || playerUid;
-            console.log(`[Spark Auto-Fulfill Success] Job ${sparkResult.jobId} (${orderRef}) delivered in ${sparkResult.tookMs}ms`);
+            console.log(`[Spark Auto-Fulfill Success] Job ${jobRef} (${orderRef}) delivered in ${sparkResult.tookMs}ms`);
 
             const deliveredRes = await db.updateOrderStatus(order.order_id, 'DELIVERED', {
               isAdminOverride: true,
-              notes: `Spark Auto-Fulfilled | Spark Job: ${sparkResult.jobId || 'N/A'} | Midas Order: ${orderRef} | Player: ${playerName} | Took: ${sparkResult.tookMs}ms | ZiniPay Trx: ${trxId}`
+              notes: `Spark Auto-Fulfilled | Spark Job: ${jobRef} | Midas Order: ${orderRef} | Player: ${playerName} | Took: ${sparkResult.tookMs}ms | ZiniPay Trx: ${trxId}`
             });
 
             // Persist structured Spark receipt snapshot so invoice image can be sent & resent anytime
@@ -540,7 +626,7 @@ export const orderPaymentService = {
         // Notify TG with a completed card (informational only, no claim buttons)
         try {
           const queueCount = await db.getUndispatchedQueueCount();
-          const dispatchRes = await telegramBot.dispatchNewOrder(refreshedOrder, queueCount);
+          const dispatchRes = await telegramBot.dispatchNewOrder(refreshedOrder, queueCount, { allowDelivered: true });
           console.log(`[OrderPaymentService] Crunchyroll auto-delivered #${refreshedOrder.order_id}:`, dispatchRes);
         } catch (tgErr) {
           console.error('[OrderPaymentService Crunchyroll Telegram Dispatch Error]:', tgErr);

@@ -1,5 +1,6 @@
 import { Order } from '@/types';
 import { db } from '../db';
+import { isOrderAutoFulfilled } from '../db/repositories/orders';
 import { telegramBot } from './bot';
 import { env } from '../config/env';
 
@@ -30,11 +31,24 @@ class TelegramOrderQueue {
     if (key) this.activeDispatchOrderIds.add(key);
 
     try {
-      // 0. Double-check if this order already has a telegram message ID
+      // 0. Always re-fetch fresh order state from DB before deciding to enqueue/dispatch
       const fresh = await db.getOrderByCode(order.order_id);
-      if (fresh?.telegram_message_id) {
+      if (!fresh) {
+        console.log(`[Telegram Queue] Order #${order.order_id} not found in DB. Skipping queue.`);
+        return { dispatched: false };
+      }
+      if (fresh.telegram_message_id) {
         console.log(`[Telegram Queue] Order #${order.order_id} already has a Telegram card (#${fresh.telegram_message_id}). Skipping queue.`);
         return { dispatched: true, queuePosition: 0 };
+      }
+      if (
+        fresh.status === 'DELIVERED' ||
+        fresh.status === 'CANCELLED' ||
+        fresh.status === 'PROCESSING' ||
+        isOrderAutoFulfilled(fresh)
+      ) {
+        console.log(`[Telegram Queue Guard] Order #${fresh.order_id} is ${fresh.status} / auto-fulfilled. Skipping Telegram queue.`);
+        return { dispatched: false };
       }
 
       // 1. Check if there is already an unclaimed order active in the Telegram group
@@ -43,9 +57,9 @@ class TelegramOrderQueue {
 
       if (!activeUnclaimed || isStale) {
         // No active recent order waiting for claim in group -> Dispatch immediately!
-        console.log(`[Telegram Queue] Dispatching Order #${order.order_id} immediately...`);
+        console.log(`[Telegram Queue] Dispatching Order #${fresh.order_id} immediately...`);
         const queueCount = await db.getUndispatchedQueueCount();
-        const dispatchResult = await telegramBot.dispatchNewOrder(order, queueCount);
+        const dispatchResult = await telegramBot.dispatchNewOrder(fresh, queueCount);
         return { dispatched: Boolean(dispatchResult.success), queuePosition: 1 };
       }
 

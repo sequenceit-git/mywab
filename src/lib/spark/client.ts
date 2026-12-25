@@ -24,6 +24,18 @@ const RETRY_HTTP_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524]);
 const NON_RETRYABLE_API_ERRORS = new Set(['LOOKUP_FAILED', 'SERVICE_UNAVAILABLE']);
 
 /**
+ * Voucher-level error codes that indicate a bad stock code (which Spark removes from stock)
+ * rather than a player/account failure — safe to auto-retry with fresh stock for only the failed count.
+ */
+export const SPARK_BAD_STOCK_ERROR_CODES = new Set([
+  'REDEEM_CODE_ALREADY_USED',
+  'CODE_EXPIRED',
+  'CDKEY_STATUS_INVALID',
+  'INVALID_CODE',
+  'CODE_NOT_FOUND'
+]);
+
+/**
  * Midasbuy sometimes reports base UC (without bonus) as `denomination` on redeem rows
  * (e.g. 300 for a 325 UC pack, 600 for a 660 UC pack). Map known base values to full pack UC.
  */
@@ -113,6 +125,8 @@ export interface SparkRedeemRow {
   charac_name?: string;
   order_number?: string;
   order_details?: SparkOrderDetails;
+  spark_job_id?: string;
+  result_index?: number;
 }
 
 export interface SparkJobDocument {
@@ -177,6 +191,7 @@ export interface SparkStockSummary {
 export interface SparkRedeemOutcome {
   status: 'FULL_SUCCESS' | 'PARTIAL_SUCCESS' | 'FAILED';
   jobId?: string;
+  jobIds?: string[];
   playerName?: string;
   redeemedUc: number;
   totalRequestedUc: number;
@@ -185,6 +200,47 @@ export interface SparkRedeemOutcome {
   orderNumbers: string[];
   tookMs: number;
   error?: string;
+}
+
+/**
+ * If EVERY failed row in a Spark stock-redeem outcome is a bad stock voucher defect
+ * (e.g. REDEEM_CODE_ALREADY_USED, which Spark auto-removes from inventory), build a
+ * replacement `picks` map for only those failed vouchers. Returns null if any failure
+ * is player/account/unknown-related or lacks a valid Spark pack denomination.
+ */
+export function buildBadStockRetryPicks(
+  failedRows: SparkRedeemRow[]
+): { picks: Record<string, number>; totalCodes: number } | null {
+  if (!Array.isArray(failedRows) || failedRows.length === 0) return null;
+
+  const picks: Record<string, number> = {};
+  let totalCodes = 0;
+
+  for (const row of failedRows) {
+    const code = String(row.err_code || '').trim().toUpperCase();
+    if (!SPARK_BAD_STOCK_ERROR_CODES.has(code)) {
+      return null;
+    }
+
+    const rawDenom = Number(row.denomination);
+    if (!Number.isFinite(rawDenom) || rawDenom <= 0) {
+      return null;
+    }
+
+    const fullPackDenom = (SPARK_DENOMINATIONS as readonly number[]).includes(rawDenom)
+      ? rawDenom
+      : BASE_TO_FULL_PACK_UC[rawDenom];
+
+    if (!fullPackDenom || !(SPARK_DENOMINATIONS as readonly number[]).includes(fullPackDenom)) {
+      return null;
+    }
+
+    const key = String(fullPackDenom);
+    picks[key] = (picks[key] || 0) + 1;
+    totalCodes++;
+  }
+
+  return totalCodes > 0 ? { picks, totalCodes } : null;
 }
 
 /**
@@ -666,7 +722,7 @@ export class SparkClient {
   async redeemFromStock(
     playerId: string,
     picks: Record<string, number>,
-    maxWaitMs = 210 * 1000
+    maxWaitMs = 240 * 1000
   ): Promise<SparkRedeemOutcome> {
     const startMs = Date.now();
     const totalRequestedUc = Object.entries(picks).reduce(
@@ -690,12 +746,23 @@ export class SparkClient {
     }
 
     const jobId = createRes.jobId;
-    const waitRes = await this.waitForJob(jobId, maxWaitMs);
+    let waitRes = await this.waitForJob(jobId, maxWaitMs);
+
+    // Final safety check: if long-polling timed out or hit transient errors, query the job directly once
+    // so a job that actually finished on Spark's server is never misclassified as FAILED.
+    if (!waitRes.success || !waitRes.job) {
+      const finalCheck = await this.getJob(jobId);
+      if (finalCheck.success && finalCheck.job && (finalCheck.job.status === 'done' || finalCheck.job.status === 'failed')) {
+        console.log(`[SparkClient] Final getJob(${jobId}) recovered terminal status=${finalCheck.job.status} after waitForJob error: ${waitRes.error}`);
+        waitRes = { success: true, job: finalCheck.job };
+      }
+    }
 
     if (!waitRes.success || !waitRes.job) {
       return {
         status: 'FAILED',
         jobId,
+        jobIds: [jobId],
         redeemedUc: 0,
         totalRequestedUc,
         succeededRows: [],
@@ -713,6 +780,7 @@ export class SparkClient {
       return {
         status: 'FAILED',
         jobId,
+        jobIds: [jobId],
         redeemedUc: 0,
         totalRequestedUc,
         succeededRows: [],
@@ -724,7 +792,11 @@ export class SparkClient {
     }
 
     // 3-layer validation: job status === 'done', now inspect every voucher row
-    const rows = extractRedeemRows(job.result);
+    const rows = extractRedeemRows(job.result).map((row, idx) => ({
+      ...row,
+      spark_job_id: jobId,
+      result_index: idx
+    }));
     const succeededRows = rows.filter(r => r.success);
     const failedRows = rows.filter(r => !r.success);
 
@@ -743,6 +815,7 @@ export class SparkClient {
       return {
         status: 'FULL_SUCCESS',
         jobId,
+        jobIds: [jobId],
         playerName,
         redeemedUc: redeemedUc || totalRequestedUc,
         totalRequestedUc,
@@ -761,6 +834,7 @@ export class SparkClient {
       return {
         status: 'PARTIAL_SUCCESS',
         jobId,
+        jobIds: [jobId],
         playerName,
         redeemedUc,
         totalRequestedUc,
@@ -775,6 +849,7 @@ export class SparkClient {
     return {
       status: 'FAILED',
       jobId,
+      jobIds: [jobId],
       playerName,
       redeemedUc: 0,
       totalRequestedUc,
